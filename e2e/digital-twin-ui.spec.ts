@@ -58,6 +58,78 @@ async function openScenarios(page: Page) {
   await expect(page.locator(".dt-demo")).toHaveCount(0);
 }
 
+test("Babylon viewport navigates without loading assets or geographic layers", async ({ page }) => {
+  await installNativeEngine(page);
+  const forbiddenRequests: string[] = [];
+  const errors: string[] = [];
+  page.on("request", (request) => {
+    const url = request.url();
+    if (/\/api\/v1\/.*\/(?:assets(?:\.geojson)?|point-cloud-datasets|map-layers)(?:[/?]|$)|tileset\.json|\.pnts(?:\?|$)|tiles\.mapterhorn\.com|api\.mapbox\.com/.test(url)) forbiddenRequests.push(url);
+  });
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  const canvas = page.getByTestId("twin-scene");
+  await expect(canvas).toBeVisible();
+  await expect(page.getByRole("button", { name: "Zoom in", exact: true })).toBeEnabled();
+  await expect(page.locator(".maplibregl-canvas")).toHaveCount(0);
+  const state = async () => JSON.parse(await canvas.getAttribute("data-camera-state") ?? "{}");
+  await expect.poll(async () => (await state()).radius).toBeGreaterThan(0);
+  const initial = await state();
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await expect.poll(async () => (await state()).radius).toBeLessThan(initial.radius);
+  await canvas.focus();
+  await page.keyboard.press("Shift+ArrowRight");
+  await expect.poll(async () => (await state()).bearing).not.toBe(initial.bearing);
+  await page.getByRole("button", { name: "Reset north", exact: true }).click();
+  await expect.poll(async () => Math.abs((await state()).bearing + Math.PI / 2)).toBeLessThan(0.001);
+  await page.getByRole("button", { name: "Plan view", exact: true }).click();
+  await expect.poll(async () => (await state()).mode).toBe("plan");
+  const beforePan = JSON.stringify((await state()).target);
+  await canvas.focus();
+  await page.keyboard.press("ArrowRight");
+  await expect.poll(async () => JSON.stringify((await state()).target)).not.toBe(beforePan);
+  await page.getByRole("button", { name: "3D view", exact: true }).click();
+  await expect.poll(async () => (await state()).mode).toBe("3d");
+  const rectangle = await canvas.boundingBox();
+  if (!rectangle) throw new Error("The scene has no visible layout.");
+  const x = rectangle.x + rectangle.width / 2;
+  const y = rectangle.y + rectangle.height / 2;
+  const beforeOrbit = (await state()).bearing;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 80, y + 20, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await state()).bearing).not.toBe(beforeOrbit);
+  const beforeWheel = (await state()).radius;
+  await page.mouse.wheel(0, -100);
+  await expect.poll(async () => (await state()).radius).toBeLessThan(beforeWheel);
+  const beforeRightDrag = JSON.stringify((await state()).target);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.move(x + 120, y + 40, { steps: 8 });
+  await page.mouse.up({ button: "right" });
+  await expect.poll(async () => JSON.stringify((await state()).target)).not.toBe(beforeRightDrag);
+  await page.setViewportSize({ width: 900, height: 700 });
+  await expect.poll(async () => canvas.evaluate(element => Math.abs(element.width - element.clientWidth * Math.min(devicePixelRatio, 2))))
+    .toBeLessThanOrEqual(1);
+  await expect(page.getByRole("button", { name: "Zoom to selected region", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Zoom to selected region", exact: true }).click();
+  await page.screenshot({ path: "/tmp/babylon-viewport-light.png", animations: "disabled" });
+  await page.getByRole("button", { name: "Switch to dark mode", exact: true }).click();
+  await expect(canvas).toHaveClass(/dark/);
+  await page.screenshot({ path: "/tmp/babylon-viewport-dark.png", animations: "disabled" });
+  await canvas.evaluate(element => { element.dataset.persistenceCheck = "original"; });
+  await page.getByRole("button", { name: "Scenarios: Bounded what-if studies", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Scenarios", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Live: Monitoring and alert inbox", exact: true }).click();
+  await expect(canvas).toBeVisible();
+  await expect(canvas).toHaveAttribute("data-persistence-check", "original");
+  const beforeReturnZoom = (await state()).radius;
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await expect.poll(async () => (await state()).radius).toBeLessThan(beforeReturnZoom);
+  expect(forbiddenRequests).toEqual([]);
+  expect(errors).toEqual([]);
+});
+
 test("native scenario save, reload and run preserve reviewed intent across retry", async ({ page }) => {
   const state = await installNativeEngine(page, { failFirstRun: true });
   await openScenarios(page);

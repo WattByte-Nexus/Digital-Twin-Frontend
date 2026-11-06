@@ -8,7 +8,6 @@ const meta = {
   args: {
     authorizedRegionIds: ["boulder-co", "golden-co"],
     themeMode: "light",
-    showLidar: true,
     showWeather: false,
   },
   argTypes: {
@@ -38,7 +37,7 @@ export const EntitySearchOpen: Story = {
   play: async ({ canvasElement }) => {
     await userEvent.click(
       within(canvasElement).getByRole("button", {
-        name: "Search regions, assets, alerts, and runs",
+        name: "Search regions, assets, and runs",
       })
     );
     await expect(
@@ -46,14 +45,11 @@ export const EntitySearchOpen: Story = {
     ).toBeVisible();
     await expect(
       within(document.body).getByPlaceholderText(
-        "Search regions, assets, alerts, and runs..."
+        "Search regions and runs…"
       )
     ).toHaveFocus();
     await expect(
       within(document.body).getByRole("group", { name: "Assets" })
-    ).toBeVisible();
-    await expect(
-      within(document.body).getByRole("group", { name: "Alerts" })
     ).toBeVisible();
     await expect(
       within(document.body).getByRole("group", { name: "Runs" })

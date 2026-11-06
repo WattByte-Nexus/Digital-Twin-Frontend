@@ -1,16 +1,3 @@
-import { LivePhysicsPopover } from "./LivePhysicsPopover";
-import {
-  getMapboxGlyphsUrl,
-  getMapboxSatelliteTileUrlTemplate,
-  getMapboxStreetsTileJsonUrl,
-} from "@geolibre/core";
-import {
-  digitalTwinSurfaceCoordinateKey,
-  sampleDigitalTwinSurfaceElevations,
-  SatelliteTerrainMap,
-  TERRAIN_SOURCE_ID,
-  type DigitalTwinSurfaceCoordinate,
-} from "@geolibre/map";
 import {
   Button,
   Dialog,
@@ -25,13 +12,8 @@ import {
   CommandItem,
   CommandList,
   CommandSeparator,
-  CommandShortcut,
-  DEFAULT_DIGITAL_TWIN_MAP_DISPLAY_SETTINGS,
   DEFAULT_WEATHER_SETTINGS,
-  DigitalTwinMapToolbar,
   DigitalTwinMonitoringStatus,
-  PolePropertiesPopover,
-  TreePropertiesPopover,
   DigitalTwinSidebar,
   DigitalTwinTopbar,
   SidebarInset,
@@ -39,7 +21,6 @@ import {
   SidebarTrigger,
   WeatherSettingsFloatingPanel,
   type DigitalTwinDestination,
-  type DigitalTwinMapDisplaySettings,
   type DigitalTwinOperator,
   type DigitalTwinRegion,
   type WeatherSettingsValue,
@@ -58,11 +39,8 @@ import {
   Mountain,
   Plus,
   Radio,
-  Satellite,
   Sun,
-  Zap,
 } from "lucide-react";
-import type { Map as MapLibreMap } from "maplibre-gl";
 import { type CSSProperties, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { defaultDigitalTwinApiUrl, signOutDigitalTwin } from "../../../lib/digital-twin-api";
@@ -76,64 +54,24 @@ import {
 import { fetchDigitalTwinLiveWeather } from "../../../lib/digital-twin-live-weather";
 import {
   digitalTwinRunStatusLabel,
-  isDigitalTwinRunActive,
   selectAuthorizedDigitalTwinRegions,
 } from "../../../lib/digital-twin-runs";
 import { submitDigitalTwinRunRequest } from "../../../lib/digital-twin-scenarios";
-import type { DigitalTwinEarthEngineLayer } from "../../../lib/digital-twin-earth-engine";
 import { NativeDataAdministration } from "./data/NativeDataAdministration";
 import { useDigitalTwinRunCatalog } from "./use-digital-twin-run-catalog";
 import { APP_VERSION } from "../../../lib/updates";
-import {
-  observeDigitalTwinAssets,
-  type DigitalTwinAsset,
-  type DigitalTwinPowerLineAsset,
-  type DigitalTwinPowerPoleAsset,
-  type DigitalTwinTreeAsset,
-} from "../../../lib/digital-twin-assets";
-import {
-  fetchActiveDigitalTwinPointCloud,
-  type DigitalTwinPointCloudResult,
-} from "../../../lib/digital-twin-point-cloud";
-import { createDigitalTwinMapSurfaceLayers } from "../digital-twin-map-module";
-import { createDigitalTwinPolePropertiesAsset } from "../digital-twin-pole-properties";
-import { buildDigitalTwinPowerLineNetwork } from "../digital-twin-power-line-rendering";
-import {
-  createDigitalTwinSatelliteTerrainConfig,
-  DIGITAL_TWIN_INITIAL_VIEW,
-} from "../satellite-terrain-config";
-import {
-  createWeatherSunSimulationController,
-  type WeatherSunSimulationController,
-} from "../weather-sun-simulation";
-import {
-  timeOfDayLightingOverlay,
-  type TimeOfDayLightingOverlay,
-} from "../weather-time-of-day-presentation";
 import { mountainWeatherDateTime } from "../weather-settings-time";
 import { type ScenarioRunRequest } from "./simulation-flow";
-import { DigitalTwinMapCredentialsNotice } from "./DigitalTwinMapCredentialsNotice";
-import { PersistentDigitalTwinMapHost } from "./PersistentDigitalTwinMapHost";
+import { PersistentTwinSceneHost } from "./PersistentTwinSceneHost";
+import { TwinScene } from "../scene/TwinScene";
+import type { TwinSceneController } from "../scene/types";
 import { AssetsView } from "./assets/AssetsView";
 import { SectionErrorBoundary } from "../../../components/common/error-boundaries";
 import { RunsView } from "./views/RunsView";
 import { ScenariosView } from "./views/ScenariosView";
-import type { ScenarioMapController } from "./views/ScenarioBuilder";
 import { SettingsView } from "./views/SettingsView";
-import { useDigitalTwinAssetInteraction } from "./use-digital-twin-asset-interaction";
 
 export type WorkspaceTheme = "light" | "dark";
-
-type PointCloudLoadState =
-  | DigitalTwinPointCloudResult
-  | { status: "loading" }
-  | { status: "error"; error: Error };
-
-type RegionAssetLoadState =
-  | { status: "none" }
-  | { status: "loading" }
-  | { status: "ready"; regionId: string; assets: DigitalTwinAsset[] }
-  | { status: "error"; error: Error };
 
 type WeatherDataLoadState =
   | { status: "disabled" }
@@ -142,22 +80,6 @@ type WeatherDataLoadState =
   | { status: "error"; error: Error };
 
 type EngineHealthLoadState = "checking" | DigitalTwinEngineHealth;
-
-interface DigitalTwinMapboxUrls {
-  glyphsUrl: string;
-  satelliteTileUrlTemplate: string;
-  streetsTileJsonUrl: string;
-}
-
-function getDigitalTwinMapboxUrls(): DigitalTwinMapboxUrls | undefined {
-  const glyphsUrl = getMapboxGlyphsUrl();
-  const satelliteTileUrlTemplate = getMapboxSatelliteTileUrlTemplate();
-  const streetsTileJsonUrl = getMapboxStreetsTileJsonUrl();
-  if (!glyphsUrl || !satelliteTileUrlTemplate || !streetsTileJsonUrl) {
-    return undefined;
-  }
-  return { glyphsUrl, satelliteTileUrlTemplate, streetsTileJsonUrl };
-}
 
 type LiveWeatherLoadState =
   | { status: "idle" }
@@ -172,44 +94,55 @@ type LiveWeatherLoadState =
     }
   | { status: "error"; error: Error };
 
-const FLOATING_MAP_ACTION_BUTTON_CLASS_NAME =
-  "size-10 border border-border bg-background/95 text-foreground shadow-lg backdrop-blur";
+const FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME =
+  "size-11 surface-glass-overlay text-foreground motion-safe:active:scale-[0.97]";
 
-function pointCloudDatasetKey(
-  dataset: Extract<DigitalTwinPointCloudResult, { status: "ready" }>["dataset"],
-): string {
-  return `${dataset.regionId}:${dataset.datasetId}:${dataset.version}`;
-}
-
-function pointCloudStatusText(
-  pointCloud: PointCloudLoadState,
-  readyDatasetKey: string | null,
-  enabled: boolean,
-  view: "full" | "crowns",
-  renderError: { key: string; message: string } | null
-): string {
-  if (!enabled) return "Point clouds disabled.";
-  if (pointCloud.status === "loading") return "Point-cloud metadata loading.";
-  if (pointCloud.status === "none") {
-    return "No point-cloud dataset is available for the selected region.";
-  }
-  if (pointCloud.status === "error") {
-    return `Point cloud failed to load: ${pointCloud.error.message}`;
-  }
-  if (pointCloud.status === "ready") {
-    const key = `${pointCloudDatasetKey(pointCloud.dataset)}:${view}`;
-    if (view === "crowns" && pointCloud.dataset.pointCount === 0) return "No segmented tree crowns are available in this dataset.";
-    if (renderError?.key === key) return `Point cloud failed to load: ${renderError.message}`;
-    const label = view === "full" ? "Full scan" : "Tree crowns";
-    return readyDatasetKey === key
-      ? `${pointCloud.dataset.name} ready. ${label}. Source RGB is preserved; missing RGB is shown in cyan.`
-      : `${pointCloud.dataset.name}: ${label.toLowerCase()} tiles loading.`;
-  }
-  if (pointCloud.status === "queued") return "Point-cloud build queued.";
-  if (pointCloud.status === "building") return "Point-cloud build in progress.";
-  return pointCloud.dataset.failureCode
-    ? `Point-cloud build failed: ${pointCloud.dataset.failureCode}`
-    : "Point-cloud build failed.";
+function SceneCameraControls({
+  controller,
+  viewMode,
+  onViewModeChange,
+}: {
+  controller: TwinSceneController | null;
+  viewMode: "3d" | "plan";
+  onViewModeChange: (mode: "3d" | "plan") => void;
+}) {
+  return (
+    <div className="flex items-center gap-1" role="group" aria-label="Scene camera controls">
+      <Button
+        size="sm"
+        variant={viewMode === "3d" ? "secondary" : "ghost"}
+        aria-pressed={viewMode === "3d"}
+        aria-label="3D view"
+        disabled={!controller}
+        onClick={() => onViewModeChange("3d")}
+        className="min-h-11 min-w-11 motion-safe:active:scale-[0.97]"
+      >
+        <Mountain aria-hidden="true" className="size-4" /> 3D
+      </Button>
+      <Button
+        size="sm"
+        variant={viewMode === "plan" ? "secondary" : "ghost"}
+        aria-pressed={viewMode === "plan"}
+        aria-label="Plan view"
+        disabled={!controller}
+        onClick={() => onViewModeChange("plan")}
+        className="min-h-11 min-w-11 motion-safe:active:scale-[0.97]"
+      >
+        <MapIcon aria-hidden="true" className="size-4" /> Plan
+      </Button>
+      <Button
+        size="icon"
+        variant="ghost"
+        aria-label="Reset north"
+        title="Reset north"
+        disabled={!controller}
+        onClick={() => controller?.resetNorth()}
+        className="size-11 motion-safe:active:scale-[0.97]"
+      >
+        <Compass aria-hidden="true" className="size-4" />
+      </Button>
+    </div>
+  );
 }
 
 function seasonForMonth(month: number): string {
@@ -349,7 +282,6 @@ export interface DigitalTwinMapWorkspaceProps {
   location?: string;
   operator?: DigitalTwinOperator;
   organizationName?: string;
-  showLidar?: boolean;
   showWeather?: boolean;
   themeMode?: WorkspaceTheme;
   onNavigate?: (destination: DigitalTwinDestination, resourceId?: string) => void;
@@ -372,7 +304,6 @@ export function DigitalTwinMapWorkspace({
     initials: "MC",
   },
   organizationName = "WattByte Nexus",
-  showLidar = true,
   showWeather = true,
   themeMode = "light",
   onNavigate,
@@ -382,73 +313,26 @@ export function DigitalTwinMapWorkspace({
   onSelectRegion,
   onToggleTheme,
 }: DigitalTwinMapWorkspaceProps) {
-  const [mapboxUrls, setMapboxUrls] = useState(getDigitalTwinMapboxUrls);
-  const mapRef = useRef<MapLibreMap | null>(null);
-  const mapParkingHostRef = useRef<HTMLDivElement | null>(null);
-  const [mapContentEl] = useState(() => {
+  const sceneControllerRef = useRef<TwinSceneController | null>(null);
+  const sceneParkingHostRef = useRef<HTMLDivElement | null>(null);
+  const [sceneContentEl] = useState(() => {
     const element = document.createElement("div");
     element.className = "contents";
     return element;
   });
-  const [mapStarted, setMapStarted] = useState(false);
-  const activateMap = useCallback(() => setMapStarted(true), []);
-  const setMapParkingHost = useCallback(
+  const [sceneStarted, setSceneStarted] = useState(false);
+  const activateScene = useCallback(() => setSceneStarted(true), []);
+  const setSceneParkingHost = useCallback(
     (host: HTMLDivElement | null) => {
-      mapParkingHostRef.current = host;
-      if (host && !mapContentEl.isConnected) host.replaceChildren(mapContentEl);
+      sceneParkingHostRef.current = host;
+      if (host && !sceneContentEl.isConnected) host.replaceChildren(sceneContentEl);
     },
-    [mapContentEl],
-  );
-  const interactionMapControllerRef = useRef<ScenarioMapController | null>(null);
-  if (interactionMapControllerRef.current === null) {
-    interactionMapControllerRef.current = { getMap: () => mapRef.current };
-  }
-  const weatherSunRef = useRef<WeatherSunSimulationController | null>(null);
-  const [mapInstance, setMapInstance] = useState<MapLibreMap | null>(null);
-  const [pointCloud, setPointCloud] = useState<PointCloudLoadState>({
-    status: "none",
-  });
-  const focusedPointCloudRef = useRef<string | null>(null);
-  const focusedAssetRegionRef = useRef<string | null>(null);
-  const [regionAssets, setRegionAssets] = useState<RegionAssetLoadState>({
-    status: "none",
-  });
-  const regionalPowerLines = useMemo(
-    () =>
-      regionAssets.status === "ready"
-        ? regionAssets.assets.filter(
-            (asset): asset is DigitalTwinPowerLineAsset => asset.kind === "power_line",
-          )
-        : [],
-    [regionAssets],
-  );
-  const regionalTrees = useMemo(
-    () =>
-      regionAssets.status === "ready"
-        ? regionAssets.assets.filter(
-            (asset): asset is DigitalTwinTreeAsset => asset.kind === "tree",
-          )
-        : [],
-    [regionAssets],
-  );
-  const regionalPoles = useMemo(
-    () =>
-      regionAssets.status === "ready"
-        ? regionAssets.assets.filter(
-            (asset): asset is DigitalTwinPowerPoleAsset => asset.kind === "power_pole",
-          )
-        : [],
-    [regionAssets],
+    [sceneContentEl],
   );
   const [weatherData, setWeatherData] = useState<WeatherDataLoadState>({
     status: showWeather ? "loading" : "disabled",
   });
   const [engineHealth, setEngineHealth] = useState<EngineHealthLoadState>("checking");
-  const [readyPointCloudDatasetKey, setReadyPointCloudDatasetKey] = useState<string | null>(null);
-  const [pointCloudRenderError, setPointCloudRenderError] = useState<{ key: string; message: string } | null>(null);
-  const [displaySettings, setDisplaySettings] = useState<DigitalTwinMapDisplaySettings>(
-    DEFAULT_DIGITAL_TWIN_MAP_DISPLAY_SETTINGS,
-  );
   const [viewMode, setViewMode] = useState<"3d" | "plan">("3d");
   const [activeThemeMode, setActiveThemeMode] = useState(themeMode);
   const [localRegionId, setLocalRegionId] = useState(
@@ -459,50 +343,10 @@ export function DigitalTwinMapWorkspace({
   const [dataOpen, setDataOpen] = useState(false);
   const [scenarioDirty, setScenarioDirty] = useState(false);
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
-  const [raster, setRaster] = useState<DigitalTwinEarthEngineLayer | null>(null);
-  const [rasterError, setRasterError] = useState<Error | null>(null);
-  const [assetRevision, setAssetRevision] = useState(0);
   const [scenarioBuilderOpen, setScenarioBuilderOpen] = useState(false);
-  const satelliteTerrainConfig = useMemo(
-    () =>
-      mapboxUrls
-        ? createDigitalTwinSatelliteTerrainConfig(
-            mapboxUrls.satelliteTileUrlTemplate,
-            mapboxUrls.streetsTileJsonUrl,
-            mapboxUrls.glyphsUrl,
-          )
-        : undefined,
-    [mapboxUrls],
-  );
   const activeRegionId = controlledRegionId ?? localRegionId;
-  const assetSurfaceCoordinates = useMemo(() => {
-    const coordinates = new Map<string, DigitalTwinSurfaceCoordinate>();
-    for (const line of regionalPowerLines) {
-      if (line.measuredPath) continue;
-      for (const coordinate of line.coordinates) {
-        const key = digitalTwinSurfaceCoordinateKey(coordinate.lon, coordinate.lat);
-        coordinates.set(key, [coordinate.lon, coordinate.lat]);
-      }
-    }
-    for (const tree of regionalTrees) {
-      const key = digitalTwinSurfaceCoordinateKey(tree.location.lon, tree.location.lat);
-      coordinates.set(key, [tree.location.lon, tree.location.lat]);
-    }
-    return [...coordinates.values()];
-  }, [regionalPowerLines, regionalTrees]);
-  const assetSurfaceKey = useMemo(
-    () =>
-      `${activeRegionId}:${displaySettings.elevation}:${assetSurfaceCoordinates
-        .map(([longitude, latitude]) => digitalTwinSurfaceCoordinateKey(longitude, latitude))
-        .join("|")}`,
-    [activeRegionId, displaySettings.elevation, assetSurfaceCoordinates],
-  );
-  const [assetSurfaceState, setAssetSurfaceState] = useState<{
-    networkKey: string;
-    elevations: ReadonlyMap<string, number>;
-  } | null>(null);
   const activeDestination = controlledDestination ?? localDestination;
-  const showLiveMapChrome =
+  const showLiveSceneChrome =
     !settingsOpen &&
     !dataOpen &&
     (activeDestination === "live" || (activeDestination === "scenarios" && scenarioBuilderOpen));
@@ -514,15 +358,8 @@ export function DigitalTwinMapWorkspace({
   const [liveWeather, setLiveWeather] = useState<LiveWeatherLoadState>({
     status: "idle",
   });
-  const [lightingOverlay, setLightingOverlay] = useState<TimeOfDayLightingOverlay>(() =>
-    timeOfDayLightingOverlay(90),
-  );
-
-  useEffect(() => {
-    const refresh = () => setMapboxUrls(getDigitalTwinMapboxUrls());
-    window.addEventListener("geolibre:runtime-env-change", refresh);
-    return () => window.removeEventListener("geolibre:runtime-env-change", refresh);
-  }, []);
+  const [sceneController, setSceneController] = useState<TwinSceneController | null>(null);
+  const [sceneError, setSceneError] = useState<Error | null>(null);
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
@@ -590,37 +427,23 @@ export function DigitalTwinMapWorkspace({
       window.clearInterval(interval);
     };
   }, [digitalTwinApiUrl]);
-  const [mapPanelContainer, setMapPanelContainer] = useState<HTMLDivElement | null>(null);
+  const [scenePanelContainer, setScenePanelContainer] = useState<HTMLDivElement | null>(null);
   useEffect(() => {
     setActiveThemeMode(themeMode);
   }, [themeMode]);
 
-  useEffect(
-    () => () => {
-      weatherSunRef.current?.destroy();
-      weatherSunRef.current = null;
-    },
-    [],
-  );
-
-  const handleMapReady = (map: MapLibreMap | null) => {
-    weatherSunRef.current?.destroy();
-    weatherSunRef.current = null;
-    mapRef.current = map;
-    setMapInstance(map);
-    if (map) {
-      weatherSunRef.current = createWeatherSunSimulationController(
-        map,
-        weatherSettings,
-        setLightingOverlay,
-      );
+  const handleSceneReady = useCallback((controller: TwinSceneController | null) => {
+    sceneControllerRef.current = controller;
+    setSceneController(controller);
+    if (controller) {
+      setSceneError(null);
+      controller.setActive(sceneContentEl.parentElement !== sceneParkingHostRef.current);
     }
-  };
+  }, [sceneContentEl]);
 
   const handleWeatherSettingsChange = useCallback((nextValue: WeatherSettingsValue) => {
     weatherSettingsRef.current = nextValue;
     setWeatherSettings(nextValue);
-    weatherSunRef.current?.update(nextValue);
   }, []);
 
   useEffect(() => {
@@ -628,19 +451,19 @@ export function DigitalTwinMapWorkspace({
       setLiveWeather({ status: "idle" });
       return;
     }
-    if (!mapInstance || !activeRegionId) return;
+    if (!showWeather || !sceneController || !activeRegionId) return;
 
     const controller = new AbortController();
     let disposed = false;
     const refresh = () => {
-      const center = mapInstance.getCenter();
+      const center = sceneController.getCenter();
       setLiveWeather((current) => (current.status === "ready" ? current : { status: "loading" }));
       void fetchDigitalTwinLiveWeather(
         digitalTwinApiUrl,
         activeRegionId,
         {
-          longitude: center.lng,
-          latitude: center.lat,
+          longitude: center.longitude,
+          latitude: center.latitude,
         },
         { signal: controller.signal },
       ).then(
@@ -679,64 +502,10 @@ export function DigitalTwinMapWorkspace({
     activeRegionId,
     digitalTwinApiUrl,
     handleWeatherSettingsChange,
-    mapInstance,
+    sceneController,
+    showWeather,
     weatherSettings.mode,
   ]);
-
-  useEffect(() => {
-    if (!showLidar || !activeRegionId) {
-      setReadyPointCloudDatasetKey(null);
-      setPointCloud({ status: "none" });
-      return;
-    }
-
-    const controller = new AbortController();
-    let disposed = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    setReadyPointCloudDatasetKey(null);
-    setPointCloud({ status: "loading" });
-    const refresh = () => {
-      void fetchActiveDigitalTwinPointCloud(digitalTwinApiUrl, activeRegionId, {
-        signal: controller.signal,
-      })
-        .then((result) => {
-          if (!disposed) setPointCloud(result);
-        })
-        .catch((cause: unknown) => {
-          if (disposed || (cause instanceof Error && cause.name === "AbortError")) {
-            return;
-          }
-          const error =
-            cause instanceof Error ? cause : new Error("Digital Twin point-cloud request failed.");
-          console.error("Digital Twin point-cloud catalog could not be loaded", error);
-          setPointCloud({ status: "error", error });
-        })
-        .finally(() => {
-          if (!disposed) timer = setTimeout(refresh, 10_000);
-        });
-    };
-    refresh();
-
-    return () => {
-      disposed = true;
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [activeRegionId, digitalTwinApiUrl, showLidar]);
-
-  useEffect(() => {
-    if (!activeRegionId) {
-      setRegionAssets({ status: "none" });
-      return;
-    }
-    setRegionAssets({ status: "loading" });
-    return observeDigitalTwinAssets(
-      digitalTwinApiUrl,
-      activeRegionId,
-      (assets) => setRegionAssets({ status: "ready", regionId: activeRegionId, assets }),
-      (error) => setRegionAssets({ status: "error", error }),
-    );
-  }, [activeRegionId, digitalTwinApiUrl, assetRevision]);
 
   useEffect(() => {
     if (!showWeather) {
@@ -803,17 +572,10 @@ export function DigitalTwinMapWorkspace({
         tone: "degraded" as const,
       };
     }
-    if (regionAssets.status === "loading" || weatherData.status === "loading") {
+    if (weatherData.status === "loading") {
       return {
         label: "Loading",
-        detail: "Weather & asset data",
-        tone: "degraded" as const,
-      };
-    }
-    if (regionAssets.status === "error") {
-      return {
-        label: "Degraded",
-        detail: "Asset data unavailable",
+        detail: "Weather data",
         tone: "degraded" as const,
       };
     }
@@ -838,229 +600,12 @@ export function DigitalTwinMapWorkspace({
       label: "Current",
       detail:
         weatherData.status === "ready"
-          ? "Weather & asset data loaded"
-          : "Asset data loaded · Weather disabled",
+          ? "Weather data loaded"
+          : "Engine connected · Weather disabled",
       tone: "current" as const,
     };
-  }, [engineHealth, regionAssets.status, weatherData]);
+  }, [engineHealth, weatherData]);
 
-  useEffect(() => {
-    if (!showLiveMapChrome || !mapInstance) return;
-    if (showLidar && pointCloud.status === "loading") return;
-    if (
-      showLidar &&
-      pointCloud.status === "ready" &&
-      pointCloud.dataset.regionId === activeRegionId
-    ) {
-      const key = pointCloudDatasetKey(pointCloud.dataset);
-      if (focusedPointCloudRef.current === key) return;
-      const [west, south, east, north] = pointCloud.dataset.bounds;
-      mapInstance.fitBounds(
-        [
-          [west, south],
-          [east, north],
-        ],
-        { padding: 96, maxZoom: 16.5, duration: 500 },
-      );
-      focusedPointCloudRef.current = key;
-      return;
-    }
-    focusedPointCloudRef.current = null;
-    if (
-      regionAssets.status !== "ready" ||
-      regionAssets.regionId !== activeRegionId ||
-      regionalPowerLines.length === 0
-    ) {
-      return;
-    }
-    if (focusedAssetRegionRef.current === activeRegionId) return;
-    focusedAssetRegionRef.current = activeRegionId;
-    const coordinates = regionalPowerLines.flatMap((line) => line.coordinates);
-    const longitudes = coordinates.map((position) => position.lon);
-    const latitudes = coordinates.map((position) => position.lat);
-    mapInstance.fitBounds(
-      [
-        [Math.min(...longitudes), Math.min(...latitudes)],
-        [Math.max(...longitudes), Math.max(...latitudes)],
-      ],
-      { padding: 96, maxZoom: 16.5, duration: 500 },
-    );
-  }, [
-    activeRegionId,
-    mapInstance,
-    regionAssets,
-    regionalPowerLines,
-    showLiveMapChrome,
-    showLidar,
-    pointCloud,
-  ]);
-
-  useEffect(() => {
-    if (!mapInstance || assetSurfaceCoordinates.length === 0) {
-      setAssetSurfaceState(null);
-      return;
-    }
-
-    let frame: number | null = null;
-    const sample = () => {
-      frame = null;
-      const elevations = sampleDigitalTwinSurfaceElevations(
-        mapInstance,
-        assetSurfaceCoordinates,
-        displaySettings.elevation,
-      );
-      if (!elevations) return;
-      setAssetSurfaceState((current) => {
-        if (
-          current?.networkKey === assetSurfaceKey &&
-          current.elevations.size === elevations.size &&
-          [...elevations].every(([key, elevation]) => current.elevations.get(key) === elevation)
-        ) {
-          return current;
-        }
-        return { networkKey: assetSurfaceKey, elevations };
-      });
-    };
-    const scheduleSample = () => {
-      if (frame === null) frame = window.requestAnimationFrame(sample);
-    };
-    const handleSourceData = (event: { sourceId?: string }) => {
-      if (event.sourceId === TERRAIN_SOURCE_ID) scheduleSample();
-    };
-
-    setAssetSurfaceState((current) => (current?.networkKey === assetSurfaceKey ? current : null));
-    scheduleSample();
-    mapInstance.on("sourcedata", handleSourceData);
-    mapInstance.on("terrain", scheduleSample);
-    mapInstance.on("style.load", scheduleSample);
-    mapInstance.on("moveend", scheduleSample);
-
-    return () => {
-      if (frame !== null) window.cancelAnimationFrame(frame);
-      mapInstance.off("sourcedata", handleSourceData);
-      mapInstance.off("terrain", scheduleSample);
-      mapInstance.off("style.load", scheduleSample);
-      mapInstance.off("moveend", scheduleSample);
-    };
-  }, [displaySettings.elevation, mapInstance, assetSurfaceCoordinates, assetSurfaceKey]);
-
-  const assetSurfaceElevations =
-    assetSurfaceState?.networkKey === assetSurfaceKey ? assetSurfaceState.elevations : undefined;
-  const assetsSurfaceReady = assetSurfaceElevations !== undefined;
-  const basePowerLineNetwork = useMemo(
-    () =>
-      regionAssets.status === "ready" &&
-      regionAssets.regionId === activeRegionId &&
-      (regionalPowerLines.length > 0 || regionalPoles.length > 0)
-        ? buildDigitalTwinPowerLineNetwork(
-            regionalPowerLines.filter((line) => line.measuredPath || assetsSurfaceReady),
-            {
-              surfaceElevations: assetSurfaceElevations,
-              measuredPoles: regionalPoles,
-            },
-          )
-        : undefined,
-    [
-      activeRegionId,
-      assetSurfaceElevations,
-      assetsSurfaceReady,
-      regionAssets,
-      regionalPowerLines,
-      regionalPoles,
-    ],
-  );
-  const assetMapInteraction = useDigitalTwinAssetInteraction({
-    map: mapInstance,
-    regionId: activeRegionId,
-    treesEnabled: displaySettings.assetTrees,
-  });
-  const selectedPoleProperties = useMemo(() => {
-    const selection = assetMapInteraction.selection;
-    const network = basePowerLineNetwork;
-    if (selection.kind !== "pole" || !network) return null;
-    const pole = network.poles.find((candidate) => candidate.id === selection.primaryAssetId);
-    if (!pole) return null;
-    return {
-      asset: createDigitalTwinPolePropertiesAsset({
-        network,
-        pole,
-        powerLines: regionalPowerLines,
-        regionId: activeRegionId,
-      }),
-      screenPosition: assetMapInteraction.screenPosition,
-    };
-  }, [
-    activeRegionId,
-    basePowerLineNetwork,
-    assetMapInteraction.selection,
-    assetMapInteraction.screenPosition,
-    regionalPowerLines,
-  ]);
-
-  const selectedTree =
-    assetMapInteraction.selection.kind === "tree"
-      ? regionalTrees.find((tree) => tree.assetId === assetMapInteraction.selection.primaryAssetId)
-      : undefined;
-
-  const surfaceLayers = useMemo(() => {
-    const activePointCloud =
-      showLidar &&
-      displaySettings.pointClouds &&
-      pointCloud.status === "ready" &&
-      pointCloud.dataset.regionId === activeRegionId
-        ? pointCloud.dataset
-        : undefined;
-
-    return createDigitalTwinMapSurfaceLayers({
-      raster: raster?.regionId === activeRegionId ? { descriptor: raster, onError: setRasterError } : undefined,
-      trees:
-        displaySettings.assetTrees && assetsSurfaceReady
-          ? regionalTrees
-          : undefined,
-      treeSurfaceElevations: assetSurfaceElevations,
-      treeInteraction: assetMapInteraction.treeInteraction,
-      powerLineNetwork: basePowerLineNetwork,
-      poleInteraction: assetMapInteraction.poleInteraction,
-      pointCloud: activePointCloud
-        ? {
-            dataset: activePointCloud,
-            view: displaySettings.pointCloudView,
-            onError: (error) => {
-              const key = `${pointCloudDatasetKey(activePointCloud)}:${displaySettings.pointCloudView}`;
-              console.error(`${activePointCloud.name} could not be loaded`, error);
-              setPointCloudRenderError({ key, message: error.message });
-            },
-            onReady: () => {
-              const key = `${pointCloudDatasetKey(activePointCloud)}:${displaySettings.pointCloudView}`;
-              setReadyPointCloudDatasetKey(key);
-              setPointCloudRenderError((current) => current?.key === key ? null : current);
-            },
-          }
-        : undefined,
-    });
-  }, [
-    activeRegionId,
-    assetSurfaceElevations,
-    assetsSurfaceReady,
-    displaySettings.assetTrees,
-    displaySettings.pointClouds,
-    displaySettings.pointCloudView,
-    raster,
-    pointCloud,
-    assetMapInteraction.poleInteraction,
-    assetMapInteraction.treeInteraction,
-    basePowerLineNetwork,
-    regionalTrees,
-    showLidar,
-  ]);
-
-  const activePointCloudStatus = pointCloudStatusText(
-    pointCloud,
-    readyPointCloudDatasetKey,
-    showLidar && displaySettings.pointClouds,
-    displaySettings.pointCloudView,
-    pointCloudRenderError
-  );
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       const target = event.target;
@@ -1093,27 +638,14 @@ export function DigitalTwinMapWorkspace({
 
   const changeViewMode = (mode: "3d" | "plan") => {
     setViewMode(mode);
-    mapRef.current?.easeTo({
-      pitch: mode === "3d" ? DIGITAL_TWIN_INITIAL_VIEW.pitch : 0,
-      duration: 400,
-    });
+    sceneControllerRef.current?.setViewMode(mode);
   };
-
   const selectedRegionBounds = activeCatalogRegion?.bounds;
-  const canZoomToSelectedRegion = mapInstance !== null && selectedRegionBounds !== undefined;
-
-  const zoomIn = () => mapRef.current?.zoomIn();
-  const zoomOut = () => mapRef.current?.zoomOut();
-
+  const canZoomToSelectedRegion = sceneController !== null && selectedRegionBounds !== undefined;
+  const zoomIn = () => sceneControllerRef.current?.zoomBy(1.25);
+  const zoomOut = () => sceneControllerRef.current?.zoomBy(0.8);
   const zoomToSelectedRegion = () => {
-    if (!selectedRegionBounds) return;
-    mapRef.current?.fitBounds(
-      [
-        [selectedRegionBounds.west, selectedRegionBounds.south],
-        [selectedRegionBounds.east, selectedRegionBounds.north],
-      ],
-      { padding: 96, maxZoom: 16.5, duration: 500 },
-    );
+    if (selectedRegionBounds) sceneControllerRef.current?.focusBounds(selectedRegionBounds);
   };
 
   const openSearchResult = (action: () => void) => {
@@ -1164,75 +696,34 @@ export function DigitalTwinMapWorkspace({
     onToggleTheme?.();
   };
 
-  const mapSurface = (
+  const sceneSurface = (
     <div
       className="relative h-full min-h-0 w-full overflow-hidden bg-background"
-      ref={setMapPanelContainer}
+      ref={setScenePanelContainer}
     >
-      {satelliteTerrainConfig ? (
-        <SatelliteTerrainMap
-          key={mapboxUrls?.satelliteTileUrlTemplate}
-          {...satelliteTerrainConfig}
-          surfaceLayers={surfaceLayers}
-          satelliteVisible={displaySettings.satellite}
-          elevationEnabled={displaySettings.elevation}
-          themeMode={activeThemeMode}
-          referenceOverlayVisibility={displaySettings}
-          onSurfaceClick={assetMapInteraction.onSurfaceClick}
-          onMapReady={handleMapReady}
-        />
-      ) : (
-        <DigitalTwinMapCredentialsNotice />
-      )}
-
-      {selectedPoleProperties ? (
-        <PolePropertiesPopover
-          align="start"
-          asset={selectedPoleProperties.asset}
-          dock="right"
-          onOpenChange={(open) => {
-            if (!open) assetMapInteraction.clearSelection();
-          }}
-          open
-          screenPosition={selectedPoleProperties.screenPosition}
-          side="left"
-          theme={activeThemeMode}
-        />
-      ) : null}
-
-      {selectedTree && displaySettings.assetTrees ? (
-        <TreePropertiesPopover
-          align="start"
-          asset={selectedTree}
-          dock="right"
-          onOpenChange={(open) => {
-            if (!open) assetMapInteraction.clearSelection();
-          }}
-          open
-          screenPosition={assetMapInteraction.screenPosition}
-          side="left"
-          theme={activeThemeMode}
-        />
-      ) : null}
-
-      <div
-        aria-hidden="true"
-        data-time-of-day-lighting="true"
-        className="pointer-events-none absolute inset-0 z-[5] transition-[background-color,opacity] duration-500 motion-reduce:transition-none"
-        style={{
-          backgroundColor: lightingOverlay.color,
-          opacity: lightingOverlay.opacity,
-        }}
+      <TwinScene
+        regionId={activeRegionId}
+        bounds={activeCatalogRegion?.bounds}
+        theme={activeThemeMode}
+        viewMode={viewMode}
+        onReady={handleSceneReady}
+        onError={setSceneError}
       />
+      {sceneError ? (
+        <div role="alert" className="surface-glass-overlay absolute inset-x-4 top-4 z-20 rounded-lg border border-destructive p-4 text-sm text-foreground">
+          <p className="font-semibold">The 3D viewport could not start</p>
+          <p>{sceneError.message}</p>
+        </div>
+      ) : null}
 
-      {showLiveMapChrome && satelliteTerrainConfig ? (
+      {showLiveSceneChrome && sceneController && !sceneError ? (
         <>
           <div className="absolute left-4 top-4 z-10 flex flex-col gap-2">
             <Button
               type="button"
               variant="secondary"
               size="icon"
-              className={FLOATING_MAP_ACTION_BUTTON_CLASS_NAME}
+              className={FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME}
               aria-label="Zoom in"
               title="Zoom in"
               onClick={zoomIn}
@@ -1243,7 +734,7 @@ export function DigitalTwinMapWorkspace({
               type="button"
               variant="secondary"
               size="icon"
-              className={FLOATING_MAP_ACTION_BUTTON_CLASS_NAME}
+              className={FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME}
               aria-label="Zoom out"
               title="Zoom out"
               onClick={zoomOut}
@@ -1256,7 +747,7 @@ export function DigitalTwinMapWorkspace({
               type="button"
               variant="secondary"
               size="icon"
-              className={`${FLOATING_MAP_ACTION_BUTTON_CLASS_NAME} border-0 disabled:opacity-100`}
+              className={`${FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME} border-0 disabled:opacity-100`}
               disabled={!canZoomToSelectedRegion}
               aria-label="Zoom to selected region"
               title="Zoom to selected region"
@@ -1266,14 +757,6 @@ export function DigitalTwinMapWorkspace({
             </Button>
           </div>
           <div className="absolute bottom-6 right-4 z-10 flex flex-col items-end gap-2">
-            <LivePhysicsPopover
-              lines={regionalPowerLines}
-              weatherVersion={
-                weatherData.status === "ready" ? weatherData.freshness.observedAt : null
-              }
-              theme={activeThemeMode}
-              onOpenAsset={(assetId) => navigateTo("assets", assetId)}
-            />
             <DigitalTwinMonitoringStatus
               detail={monitoringStatus.detail}
               label={monitoringStatus.label}
@@ -1300,7 +783,7 @@ export function DigitalTwinMapWorkspace({
               autoWeatherSource={liveWeatherSourceText(liveWeather)}
               autoWeatherStatus={liveWeatherStatusText(liveWeather)}
               theme={activeThemeMode}
-              location="Boulder County, Colorado"
+              location={activeCatalogRegion?.name ?? "Selected region"}
               value={weatherSettings}
               onValueChange={handleWeatherSettingsChange}
               trigger={
@@ -1308,7 +791,7 @@ export function DigitalTwinMapWorkspace({
                   type="button"
                   variant="secondary"
                   size="icon"
-                  className={FLOATING_MAP_ACTION_BUTTON_CLASS_NAME}
+                  className={FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME}
                   aria-label="Open weather settings"
                   title="Weather settings"
                 >
@@ -1320,27 +803,14 @@ export function DigitalTwinMapWorkspace({
         </>
       ) : null}
 
-      <output aria-live="polite" className="sr-only">
-        {activePointCloudStatus}
-      </output>
-
-      <output aria-live="polite" className="sr-only">
-        {regionAssets.status === "loading"
-          ? "Regional assets loading."
-          : regionAssets.status === "ready"
-            ? `${regionalPowerLines.length} power-line assets and their poles loaded.`
-            : regionAssets.status === "error"
-              ? `Regional assets failed to load: ${regionAssets.error.message}`
-              : "No regional assets loaded."}
-      </output>
     </div>
   );
-  const mapHost = (
-    <PersistentDigitalTwinMapHost
-      contentEl={mapContentEl}
-      mapRef={mapRef}
-      onActivate={activateMap}
-      parkingHostRef={mapParkingHostRef}
+  const sceneHost = (
+    <PersistentTwinSceneHost
+      contentEl={sceneContentEl}
+      sceneControllerRef={sceneControllerRef}
+      onActivate={activateScene}
+      parkingHostRef={sceneParkingHostRef}
     />
   );
 
@@ -1373,49 +843,21 @@ export function DigitalTwinMapWorkspace({
           <div
             aria-hidden="true"
             className="pointer-events-none invisible absolute bottom-0 end-0 overflow-hidden"
-            data-digital-twin-map-parking=""
-            ref={setMapParkingHost}
+            data-digital-twin-scene-parking=""
+            ref={setSceneParkingHost}
           />
-          {mapStarted ? createPortal(mapSurface, mapContentEl) : null}
-          {raster && !dataOpen && !settingsOpen && activeDestination === "live" ? (
-            <div
-              className="absolute bottom-4 start-4 z-20 flex max-w-sm items-center gap-2 rounded-lg border bg-popover p-3 text-sm text-popover-foreground shadow-md"
-              role="status"
-            >
-              <span>
-                {rasterError
-                  ? `Raster failed: ${rasterError.message}`
-                  : `${raster.name}${raster.units ? ` (${raster.units})` : ""}`}
-              </span>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setRaster(null);
-                  setRasterError(null);
-                }}
-              >
-                Remove
-              </Button>
-            </div>
-          ) : null}
+          {sceneStarted ? createPortal(sceneSurface, sceneContentEl) : null}
           {!settingsOpen ? (
             <DigitalTwinTopbar
               alerts={[]}
               alertsCount={0}
-              alertsPanelContainer={mapPanelContainer}
+              alertsPanelContainer={scenePanelContainer}
               mapToolbar={
-                showLiveMapChrome ? (
-                  <DigitalTwinMapToolbar
-                    className="h-10 rounded-md border-0 bg-transparent p-0 shadow-none"
-                    theme={activeThemeMode}
-                    value={displaySettings}
+                showLiveSceneChrome ? (
+                  <SceneCameraControls
+                    controller={sceneController}
                     viewMode={viewMode}
-                    onValueChange={setDisplaySettings}
                     onViewModeChange={changeViewMode}
-                    onResetOrientation={() => {
-                      mapRef.current?.easeTo({ bearing: 0, duration: 400 });
-                    }}
                   />
                 ) : undefined
               }
@@ -1478,15 +920,15 @@ export function DigitalTwinMapWorkspace({
           </Dialog>
           <CommandDialog
             className="top-[8%] translate-y-0"
-            description="Look up regions, grid assets, and simulation runs."
+            description="Look up regions and simulation runs, or open the asset catalog."
             onOpenChange={setSearchOpen}
             open={searchOpen}
             theme={activeThemeMode}
             title="Search Digital Twin"
           >
-            <CommandInput placeholder="Search regions, assets, and runs..." />
+            <CommandInput placeholder="Search regions and runs…" />
             <CommandList>
-              <CommandEmpty>No matching regions, assets, or runs.</CommandEmpty>
+              <CommandEmpty>No matching regions or runs.</CommandEmpty>
               <CommandGroup heading="Regions">
                 {authorizedCatalogRegions.map((region) => (
                   <CommandItem
@@ -1514,38 +956,9 @@ export function DigitalTwinMapWorkspace({
               </CommandGroup>
               <CommandSeparator />
               <CommandGroup heading="Assets">
-                {regionAssets.status === "ready" && regionalPowerLines.length > 0 ? (
-                  regionalPowerLines.map((asset) => (
-                    <CommandItem
-                      className="items-start py-2.5"
-                      key={asset.assetId}
-                      onSelect={() =>
-                        openSearchResult(() => {
-                          navigateTo("assets", asset.assetId);
-                        })
-                      }
-                      value={`asset power line ${asset.assetId} ${
-                        activeCatalogRegion?.name ?? activeRegionId
-                      }`}
-                    >
-                      <Zap aria-hidden="true" className="mt-0.5" />
-                      <span className="min-w-0">
-                        <span className="block truncate">{asset.name ?? asset.assetId}</span>
-                        <span className="block truncate text-xs text-muted-foreground">
-                          Overhead power line · {activeCatalogRegion?.name ?? activeRegionId}
-                        </span>
-                      </span>
-                    </CommandItem>
-                  ))
-                ) : (
-                  <CommandItem disabled>
-                    {regionAssets.status === "loading"
-                      ? "Loading assets…"
-                      : regionAssets.status === "error"
-                        ? "Assets unavailable"
-                        : "No assets published for this region"}
-                  </CommandItem>
-                )}
+                <CommandItem onSelect={() => openSearchResult(() => navigateTo("assets"))}>
+                  Open asset catalog
+                </CommandItem>
               </CommandGroup>
               <CommandSeparator />
               <CommandGroup heading="Runs">
@@ -1570,13 +983,13 @@ export function DigitalTwinMapWorkspace({
           </CommandDialog>
 
           <CommandDialog
-            description="Run navigation, map, layer, and workspace commands."
+            description="Run navigation, camera, and workspace commands."
             onOpenChange={setCommandOpen}
             open={commandOpen}
             theme={activeThemeMode}
             title="Workspace command palette"
           >
-            <CommandInput placeholder="Search workspace commands..." />
+            <CommandInput placeholder="Search workspace commands…" />
             <CommandList>
               <CommandEmpty>No matching commands.</CommandEmpty>
               <CommandGroup heading="Navigation">
@@ -1594,7 +1007,7 @@ export function DigitalTwinMapWorkspace({
                 </CommandItem>
               </CommandGroup>
               <CommandSeparator />
-              <CommandGroup heading="Map view">
+              <CommandGroup heading="Scene camera">
                 <CommandItem
                   disabled={!canZoomToSelectedRegion}
                   onSelect={() => runCommand(zoomToSelectedRegion)}
@@ -1615,52 +1028,12 @@ export function DigitalTwinMapWorkspace({
                 <CommandItem
                   onSelect={() =>
                     runCommand(() =>
-                      mapRef.current?.easeTo({
-                        bearing: 0,
-                        pitch: 0,
-                        duration: 400,
-                      }),
+                      sceneControllerRef.current?.resetNorth(),
                     )
                   }
                 >
                   <Compass aria-hidden="true" />
-                  Reset map orientation
-                  <CommandShortcut>R</CommandShortcut>
-                </CommandItem>
-              </CommandGroup>
-              <CommandSeparator />
-              <CommandGroup heading="Layers">
-                <CommandItem
-                  onSelect={() =>
-                    runCommand(() =>
-                      setDisplaySettings((current) => ({
-                        ...current,
-                        satellite: !current.satellite,
-                      })),
-                    )
-                  }
-                >
-                  <Satellite aria-hidden="true" />
-                  Toggle satellite imagery
-                  {displaySettings.satellite ? (
-                    <Check aria-hidden="true" className="ms-auto" />
-                  ) : null}
-                </CommandItem>
-                <CommandItem
-                  onSelect={() =>
-                    runCommand(() =>
-                      setDisplaySettings((current) => ({
-                        ...current,
-                        elevation: !current.elevation,
-                      })),
-                    )
-                  }
-                >
-                  <Mountain aria-hidden="true" />
-                  Toggle terrain elevation
-                  {displaySettings.elevation ? (
-                    <Check aria-hidden="true" className="ms-auto" />
-                  ) : null}
+                  Reset north
                 </CommandItem>
               </CommandGroup>
               <CommandSeparator />
@@ -1681,28 +1054,15 @@ export function DigitalTwinMapWorkspace({
             <SectionErrorBoundary fallbackClassName="h-full w-full" label="Data administration">
               <NativeDataAdministration
                 activeRegionId={activeRegionId}
-                activeRasterIds={raster ? [raster.id] : []}
+                activeRasterIds={[]}
+                canPreviewMap={false}
                 apiUrl={digitalTwinApiUrl}
                 regions={regions}
                 canManage={canManageData}
                 theme={activeThemeMode}
                 onClose={() => setDataOpen(false)}
-                onRasterRemoved={(id) =>
-                  setRaster((current) => (current?.id === id ? null : current))
-                }
                 onRegionsChanged={refreshRunCatalog}
-                onAssetsChanged={() => setAssetRevision((value) => value + 1)}
-                onPointCloudSelected={(dataset) => {
-                  setPointCloud({ status: "ready", dataset });
-                  selectRegion(dataset.regionId);
-                  navigateTo("live");
-                }}
-                onRasterPrepared={(layer) => {
-                  setRaster(layer);
-                  setRasterError(null);
-                  selectRegion(layer.regionId);
-                  navigateTo("live");
-                }}
+                onAssetsChanged={refreshRunCatalog}
               />
             </SectionErrorBoundary>
           ) : settingsOpen ? (
@@ -1711,8 +1071,6 @@ export function DigitalTwinMapWorkspace({
                 apiUrl={digitalTwinApiUrl}
                 theme={activeThemeMode}
                 onToggleTheme={toggleTheme}
-                mapDisplaySettings={displaySettings}
-                onMapDisplaySettingsChange={setDisplaySettings}
                 viewMode={viewMode}
                 onViewModeChange={changeViewMode}
                 onOpenScenarios={() => navigateTo("scenarios")}
@@ -1748,8 +1106,8 @@ export function DigitalTwinMapWorkspace({
                 apiUrl={digitalTwinApiUrl}
                 activeRegionId={activeRegionId}
                 creationRequest={scenarioCreationRequest}
-                mapControllerRef={interactionMapControllerRef}
-                mapSlot={mapHost}
+                sceneControllerRef={sceneControllerRef}
+                sceneSlot={sceneHost}
                 onBuilderOpenChange={handleBuilderOpenChange}
                 onRun={launchSimulation}
                 regions={regions}
@@ -1763,6 +1121,7 @@ export function DigitalTwinMapWorkspace({
               resetKeys={[activeRegionId, location]}
             >
               <RunsView
+                sceneReady={sceneController !== null}
                 canCancel={canManageData}
                 authorizedRegionIds={authorizedRegionIds}
                 apiUrl={digitalTwinApiUrl}
@@ -1770,8 +1129,8 @@ export function DigitalTwinMapWorkspace({
                 lastSuccessAt={runCatalogLastSuccessAt}
                 isLoading={runCatalogLoading}
                 location={location}
-                mapControllerRef={interactionMapControllerRef}
-                mapSlot={mapHost}
+                sceneControllerRef={sceneControllerRef}
+                sceneSlot={sceneHost}
                 onCreateScenario={() => {
                   setScenarioCreationRequest((request) => request + 1);
                   navigateTo("scenarios");
@@ -1785,7 +1144,7 @@ export function DigitalTwinMapWorkspace({
               />
             </SectionErrorBoundary>
           ) : (
-            mapHost
+            sceneHost
           )}
         </SidebarInset>
       </SidebarProvider>

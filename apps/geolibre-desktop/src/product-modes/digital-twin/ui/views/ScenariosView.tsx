@@ -12,7 +12,8 @@ import {
   scenarioSubmission, type DigitalTwinScenario,
 } from "../../../../lib/digital-twin-scenarios";
 import { type ScenarioRunRequest } from "../simulation-flow";
-import { ScenarioBuilder, type ScenarioMapController } from "./ScenarioBuilder";
+import { ScenarioBuilder } from "./ScenarioBuilder";
+import type { TwinSceneController } from "../../scene/types";
 
 export function requestForSavedScenario(scenario: DigitalTwinScenario, regionName: string, asNew = false): Extract<ScenarioRunRequest, { mode: "synthetic" }> {
   return {
@@ -30,8 +31,8 @@ interface ScenariosViewProps {
   apiUrl: string;
   activeRegionId: string;
   creationRequest: number;
-  mapControllerRef: RefObject<ScenarioMapController | null>;
-  mapSlot: ReactNode;
+  sceneControllerRef: RefObject<TwinSceneController | null>;
+  sceneSlot: ReactNode;
   onBuilderOpenChange: (open: boolean) => void;
   onDirtyChange?: (dirty: boolean) => void;
   onRun: (request: ScenarioRunRequest, idempotencyKey: string) => Promise<void>;
@@ -39,7 +40,7 @@ interface ScenariosViewProps {
   theme: SurfaceTheme;
 }
 
-export function ScenariosView({ apiUrl, activeRegionId, creationRequest, mapControllerRef, mapSlot, onBuilderOpenChange, onDirtyChange, onRun, regions, theme }: ScenariosViewProps) {
+export function ScenariosView({ apiUrl, activeRegionId, creationRequest, sceneControllerRef, sceneSlot, onBuilderOpenChange, onDirtyChange, onRun, regions, theme }: ScenariosViewProps) {
   const [builderOpen, setBuilderOpen] = useState(false);
   const [initialRequest, setInitialRequest] = useState<ScenarioRunRequest | undefined>();
   const [scenarios, setScenarios] = useState<DigitalTwinScenario[]>([]);
@@ -87,7 +88,7 @@ export function ScenariosView({ apiUrl, activeRegionId, creationRequest, mapCont
     setRevision((current) => current + 1);
     return saved;
   };
-  if (builderOpen) return <ScenarioBuilder apiUrl={apiUrl} activeRegionId={activeRegionId} initialRequest={initialRequest} mapControllerRef={mapControllerRef} mapSlot={mapSlot} onClose={() => setBuilderOpen(false)} onDirtyChange={onDirtyChange} onRun={onRun} onSave={saveScenario} regions={regions} theme={theme} />;
+  if (builderOpen) return <ScenarioBuilder apiUrl={apiUrl} activeRegionId={activeRegionId} initialRequest={initialRequest} sceneControllerRef={sceneControllerRef} sceneSlot={sceneSlot} onClose={() => setBuilderOpen(false)} onDirtyChange={onDirtyChange} onRun={onRun} onSave={saveScenario} regions={regions} theme={theme} />;
 
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const visible = scenarios.filter((scenario) => `${scenario.name} ${scenario.scenario_id} ${scenario.region_id} ${scenario.base_weather_version}`.toLocaleLowerCase().includes(normalizedQuery));

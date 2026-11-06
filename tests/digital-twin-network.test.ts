@@ -8,10 +8,8 @@ import {
   POWER_POLE_HEIGHT_AGL_METERS,
   POWER_POLE_MODEL_HEIGHT_METERS,
   buildDigitalTwinPowerLineNetwork,
-  createDigitalTwinPowerLineLayers,
-  resolveDigitalTwinPowerPoleModelUrl,
-} from "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-power-line-rendering";
-import { digitalTwinSurfaceCoordinateKey } from "../packages/map/src/digital-twin-surface-state";
+} from "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-network";
+import { digitalTwinCoordinateKey } from "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-network";
 
 const lines: DigitalTwinPowerLineAsset[] = [
   {
@@ -50,7 +48,7 @@ const lines: DigitalTwinPowerLineAsset[] = [
   },
 ];
 
-describe("Digital Twin power-line rendering", () => {
+describe("Digital Twin network geometry", () => {
   it("connects a captured wire fragment to aligned supports without changing captured points", () => {
     const measuredPath = [
       { lon: -105, lat: 40, elevationM: 1710 },
@@ -98,7 +96,7 @@ describe("Digital Twin power-line rendering", () => {
         },
       ],
       surfaceElevations: new Map([
-        [digitalTwinSurfaceCoordinateKey(-105, 40), 999],
+        [digitalTwinCoordinateKey(-105, 40), 999],
       ]),
     });
     assert.equal(network.poles.length, 1);
@@ -109,11 +107,6 @@ describe("Digital Twin power-line rendering", () => {
       pole.scale,
       Array(3).fill(POWER_POLE_HEIGHT_AGL_METERS / POWER_POLE_MODEL_HEIGHT_METERS)
     );
-    const layers = createDigitalTwinPowerLineLayers(network, {
-      modelUrl: "https://example.com/pole.glb",
-    });
-    assert.deepEqual(layers[1].props.data, [pole]);
-    assert.deepEqual(layers[1].props.getPosition(pole), [-105, 40, 1700]);
     const shortPole: DigitalTwinPowerPoleAsset = {
       kind: "power_pole", assetId: "short-pole", regionId: "region-1",
       base: { lon: -105.002, lat: 40, elevationM: 1700 },
@@ -201,9 +194,9 @@ describe("Digital Twin power-line rendering", () => {
 
   it("plants poles on the sampled shared surface instead of trusting floating asset heights", () => {
     const surfaceElevations = new Map([
-      [digitalTwinSurfaceCoordinateKey(-105, 40), 1_642.25],
-      [digitalTwinSurfaceCoordinateKey(-105, 40.001), 1_643.5],
-      [digitalTwinSurfaceCoordinateKey(-104.999, 40.001), 1_644.75],
+      [digitalTwinCoordinateKey(-105, 40), 1_642.25],
+      [digitalTwinCoordinateKey(-105, 40.001), 1_643.5],
+      [digitalTwinCoordinateKey(-104.999, 40.001), 1_644.75],
     ]);
 
     const network = buildDigitalTwinPowerLineNetwork(lines, {
@@ -237,15 +230,6 @@ describe("Digital Twin power-line rendering", () => {
     assert.deepEqual(network.poles[1]?.position, [-105, 40.001, 1_643.5]);
   });
 
-  it("resolves the pole model from the application root on nested routes", () => {
-    assert.equal(
-      resolveDigitalTwinPowerPoleModelUrl(
-        "http://localhost:5173/regions/golden-co/assets"
-      ),
-      "http://localhost:5173/assets/digital-twin/13.8kv_power_pole.glb"
-    );
-  });
-
   it("preserves measured conductor heights when other lines follow terrain", () => {
     const measuredLine: DigitalTwinPowerLineAsset = {
       ...lines[0],
@@ -258,9 +242,9 @@ describe("Digital Twin power-line rendering", () => {
     };
     const network = buildDigitalTwinPowerLineNetwork([...lines, measuredLine], {
       surfaceElevations: new Map([
-        [digitalTwinSurfaceCoordinateKey(-105, 40), 1_642.25],
-        [digitalTwinSurfaceCoordinateKey(-105, 40.001), 1_643.5],
-        [digitalTwinSurfaceCoordinateKey(-104.999, 40.001), 1_644.75],
+        [digitalTwinCoordinateKey(-105, 40), 1_642.25],
+        [digitalTwinCoordinateKey(-105, 40.001), 1_643.5],
+        [digitalTwinCoordinateKey(-104.999, 40.001), 1_644.75],
       ]),
     });
     assert.deepEqual(
@@ -274,62 +258,4 @@ describe("Digital Twin power-line rendering", () => {
     assert.equal(network.poles[0].position[2], 1_642.25);
   });
 
-  it("makes poles pickable and binds hover and click without consuming drag gestures", () => {
-    const hovered: Array<string | null> = [];
-    const selected: string[] = [];
-    const network = buildDigitalTwinPowerLineNetwork(lines);
-    const [, poleLayer, polePickHaloLayer] = createDigitalTwinPowerLineLayers(
-      network,
-      {
-        modelUrl: "https://example.com/pole.glb",
-        interaction: {
-          hoveredPoleId: network.poles[0]?.id ?? null,
-          selectedPoleIds: new Set([network.poles[1]?.id ?? ""]),
-          onHover: (pole) => hovered.push(pole?.id ?? null),
-          onSelect: (pole) => selected.push(pole.id),
-        },
-      }
-    );
-
-    assert.equal(poleLayer.props.pickable, true);
-    assert.equal(poleLayer.props.autoHighlight, true);
-    assert.equal(polePickHaloLayer.props.pickable, true);
-    assert.equal(polePickHaloLayer.props.radiusMinPixels, 10);
-    assert.equal(polePickHaloLayer.props.radiusMaxPixels, 14);
-    assert.deepEqual(
-      poleLayer.props.getColor(network.poles[0], {
-        index: 0,
-        data: network.poles,
-      }),
-      [96, 210, 255, 255]
-    );
-    assert.deepEqual(
-      poleLayer.props.getColor(network.poles[1], {
-        index: 1,
-        data: network.poles,
-      }),
-      [245, 158, 11, 255]
-    );
-
-    const event = {
-      offsetCenter: { x: 12, y: 34 },
-      srcEvent: { ctrlKey: true },
-    } as never;
-    poleLayer.props.onHover?.(
-      { picked: true, object: network.poles[0] } as never,
-      event
-    );
-    poleLayer.props.onClick?.(
-      { picked: true, object: network.poles[0] } as never,
-      event
-    );
-    for (const layer of [poleLayer, polePickHaloLayer]) {
-      assert.equal(layer.props.onDragStart, null);
-      assert.equal(layer.props.onDrag, null);
-      assert.equal(layer.props.onDragEnd, null);
-    }
-
-    assert.deepEqual(hovered, [network.poles[0]?.id]);
-    assert.deepEqual(selected, [network.poles[0]?.id]);
-  });
 });

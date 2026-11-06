@@ -6,10 +6,9 @@ import {
   Tabs, TabsList, TabsTrigger, surfaceThemeClassName,
   type DigitalTwinRegion, type SurfaceTheme,
 } from "@geolibre/ui";
-import { ArrowLeft, ArrowRight, Crosshair, Flame, Save, Trash2, Undo2, Redo2, RotateCcw, X } from "lucide-react";
-import * as maplibregl from "maplibre-gl";
-import { type Dispatch, type ReactNode, type RefObject, type SetStateAction, useEffect, useRef, useState } from "react";
-import { createRoot, type Root } from "react-dom/client";
+import { ArrowLeft, ArrowRight, Flame, Save, Trash2, Undo2, Redo2, RotateCcw, X } from "lucide-react";
+import type { TwinSceneController } from "../../scene/types";
+import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { fetchDigitalTwinRegionReadiness } from "../../../../lib/digital-twin-regions";
 import { requestDigitalTwinJson } from "../../../../lib/digital-twin-api";
 import type { DigitalTwinRegionBounds } from "../../../../lib/digital-twin-runs";
@@ -24,8 +23,8 @@ interface ScenarioBuilderProps {
   apiUrl: string;
   activeRegionId: string;
   initialRequest?: ScenarioRunRequest;
-  mapControllerRef: RefObject<ScenarioMapController | null>;
-  mapSlot: ReactNode;
+  sceneControllerRef: RefObject<TwinSceneController | null>;
+  sceneSlot: ReactNode;
   onClose: () => void;
   onDirtyChange?: (dirty: boolean) => void;
   onRun: (request: ScenarioRunRequest, idempotencyKey: string) => Promise<void>;
@@ -33,136 +32,13 @@ interface ScenarioBuilderProps {
   regions: readonly DigitalTwinRegion[];
   theme: SurfaceTheme;
 }
-export interface ScenarioMapController { getMap: () => maplibregl.Map | null }
 type SetupStep = "area" | "ignitions" | "weather" | "time" | "review";
 const SETUP_STEPS = ["area", "ignitions", "weather", "time", "review"] as const;
 function pointId(): string {
   return `ignition-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-function useIgnitionMap({
-  enabled,
-  maximumPoints,
-  mapControllerRef,
-  points,
-  selectedPointId,
-  setPoints,
-  setRedoPoints,
-  setSelectedPointId,
-}: {
-  enabled: boolean;
-  maximumPoints: number;
-  mapControllerRef: RefObject<ScenarioMapController | null>;
-  points: IgnitionPoint[];
-  selectedPointId: string | null;
-  setPoints: Dispatch<SetStateAction<IgnitionPoint[]>>;
-  setRedoPoints: Dispatch<SetStateAction<IgnitionPoint[]>>;
-  setSelectedPointId: Dispatch<SetStateAction<string | null>>;
-}) {
-  useEffect(() => {
-    let frame: number | null = null;
-    let disposed = false;
-    let cleanup = () => {};
-
-    const attach = () => {
-      const map = mapControllerRef.current?.getMap();
-      if (!map) {
-        frame = window.requestAnimationFrame(attach);
-        return;
-      }
-
-      const canvas = map.getCanvas();
-      const previousCursor = canvas.style.cursor;
-      const ignitionCursorClass = "digital-twin-ignition-placement-cursor";
-      canvas.classList.toggle(ignitionCursorClass, enabled);
-      canvas.style.cursor = enabled ? "crosshair" : "";
-      const markerRoots: Root[] = [];
-      const markers = points.map((point, index) => {
-        const container = document.createElement("div");
-        const root = createRoot(container);
-        markerRoots.push(root);
-        root.render(
-          <Button
-            aria-label={`Ignition source ${index + 1}`}
-            aria-pressed={selectedPointId === point.id}
-            className="size-8 rounded-full border-2 border-background p-0 tabular-nums shadow-md"
-            size="icon"
-            type="button"
-            variant={selectedPointId === point.id ? "default" : "secondary"}
-            onClick={(event) => {
-              event.stopPropagation();
-              setSelectedPointId(point.id);
-            }}
-          >
-            {index + 1}
-          </Button>
-        );
-        const marker = new maplibregl.Marker({
-          element: container,
-          draggable: enabled,
-        })
-          .setLngLat([point.longitude, point.latitude])
-          .addTo(map);
-        marker.on("dragend", () => {
-          const nextPosition = marker.getLngLat();
-          setPoints((current) =>
-            current.map((candidate) =>
-              candidate.id === point.id
-                ? {
-                    ...candidate,
-                    longitude: nextPosition.lng,
-                    latitude: nextPosition.lat,
-                  }
-                : candidate
-            )
-          );
-        });
-        return marker;
-      });
-
-      const handleMapClick = (event: maplibregl.MapMouseEvent) => {
-        if (!enabled || points.length >= maximumPoints) return;
-        const nextPoint: IgnitionPoint = {
-          id: pointId(),
-          longitude: event.lngLat.lng,
-          latitude: event.lngLat.lat,
-        };
-        setPoints((current) => [...current, nextPoint]);
-        setRedoPoints([]);
-        setSelectedPointId(nextPoint.id);
-      };
-      map.on("click", handleMapClick);
-
-      cleanup = () => {
-        map.off("click", handleMapClick);
-        markers.forEach((marker) => marker.remove());
-        queueMicrotask(() => markerRoots.forEach((root) => root.unmount()));
-        canvas.classList.remove(ignitionCursorClass);
-        canvas.style.cursor = previousCursor;
-      };
-    };
-
-    frame = window.requestAnimationFrame(() => {
-      if (!disposed) attach();
-    });
-    return () => {
-      disposed = true;
-      if (frame !== null) window.cancelAnimationFrame(frame);
-      cleanup();
-    };
-  }, [
-    enabled,
-    maximumPoints,
-    mapControllerRef,
-    points,
-    selectedPointId,
-    setPoints,
-    setRedoPoints,
-    setSelectedPointId,
-  ]);
-}
-
-export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, mapControllerRef, mapSlot, onClose, onDirtyChange, onRun, onSave, regions, theme }: ScenarioBuilderProps) {
+export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, sceneControllerRef, sceneSlot, onClose, onDirtyChange, onRun, onSave, regions, theme }: ScenarioBuilderProps) {
   const initialSynthetic = initialRequest?.mode === "synthetic" ? initialRequest : undefined;
   const [scenarioName, setScenarioName] = useState(initialSynthetic?.scenario ?? "");
   const [scenarioId, setScenarioId] = useState(initialSynthetic?.scenarioId);
@@ -183,10 +59,8 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, mapCon
   const [sourcesLoading, setSourcesLoading] = useState(false);
   const [readiness, setReadiness] = useState<{ ready_to_simulate: boolean; reason_codes: string[] } | null>(null);
   const [activeStep, setActiveStep] = useState<SetupStep>(initialSynthetic?.scenarioId ? "ignitions" : "area");
-  const [placementActive, setPlacementActive] = useState(true);
   const [points, setPoints] = useState<IgnitionPoint[]>(initialRequest?.ignitionPoints ?? []);
   const [redoPoints, setRedoPoints] = useState<IgnitionPoint[]>([]);
-  const [selectedPointId, setSelectedPointId] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
@@ -227,7 +101,6 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, mapCon
     return () => controller.abort();
   }, [apiUrl, regionId]);
 
-  useIgnitionMap({ enabled: !isSubmitting && placementActive && activeStep === "ignitions"  , maximumPoints, mapControllerRef, points, selectedPointId, setPoints, setRedoPoints, setSelectedPointId });
 
   const request: ScenarioRunRequest = mode === "synthetic"
     ? { mode, scenario: scenarioName, scenarioId, regionId, location, durationHours, ignitionPoints: points, weather,
@@ -300,7 +173,7 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, mapCon
 
   return (
     <div className="relative h-full min-h-0 w-full overflow-hidden bg-background">
-      <div className="absolute inset-0">{mapSlot}</div>
+      <div className="absolute inset-0">{sceneSlot}</div>
       <FloatingMapPanel aria-label="Simulation run setup" defaultSize={{ width: 416, height: 831 }} fitToBounds>
         <Card className={`${surfaceThemeClassName(theme)} relative h-full gap-0 overflow-hidden py-0`} surface="panel">
           <FloatingMapPanelDragHandle className="absolute inset-x-0 top-0 z-10 h-14" />
@@ -321,15 +194,14 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, mapCon
               {scenarioId ? <p className="text-xs text-muted-foreground">To change saved conditions, return to the library and choose Edit as new.</p> : null}
             </> : null}
             {activeStep === "ignitions" ? <>
-              <h3 className="font-semibold">Ignitions</h3><p className="text-xs text-muted-foreground">Click the map to place points, or drag markers to refine their coordinates.</p><p className="text-sm text-muted-foreground">{mode === "synthetic" ? "Choose 1–100 ordered ignition points for this run. Ignitions are not saved in the scenario." : "Direct runs accept exactly one ignition point."}</p>
-              <Button variant="outline" aria-pressed={placementActive} onClick={() => setPlacementActive((current) => !current)}><Crosshair aria-hidden="true" />{placementActive ? "Pause map placement" : "Place on map"}</Button>
+              <h3 className="font-semibold">Ignitions</h3><p className="text-xs text-muted-foreground">Enter each ignition’s latitude and longitude. Ignition markers are not displayed in the scene yet.</p><p className="text-sm text-muted-foreground">{mode === "synthetic" ? "Choose 1–100 ordered ignition points for this run. Ignitions are not saved in the scenario." : "Direct runs accept exactly one ignition point."}</p>
               {points.map((point, index) => <div className="flex items-center gap-2 rounded-md border p-2" key={point.id}><Badge variant="outline">{index + 1}</Badge><span className="flex-1 text-xs tabular-nums">{point.latitude.toFixed(5)}, {point.longitude.toFixed(5)}</span><Button aria-label={`Remove ignition source ${index + 1}`} size="icon" variant="ghost" onClick={() => { setRedoPoints((current) => [...current, point]); setPoints((current) => current.filter((candidate) => candidate.id !== point.id)); }}><Trash2 aria-hidden="true" /></Button></div>)}
               <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={!points.length} onClick={() => { const point = points.at(-1); if (point) setRedoPoints((current) => [...current, point]); setPoints((current) => current.slice(0, -1)); }}><Undo2 aria-hidden="true" /> Undo</Button><Button size="sm" variant="outline" disabled={!redoPoints.length || points.length >= maximumPoints} onClick={() => { const point = redoPoints.at(-1); if (point) setPoints((current) => [...current, point]); setRedoPoints((current) => current.slice(0, -1)); }}><Redo2 aria-hidden="true" /> Redo</Button><Button size="sm" variant="outline" disabled={!points.length} onClick={() => { setRedoPoints((current) => [...current, ...points]); setPoints([]); }}><RotateCcw aria-hidden="true" /> Clear all</Button></div>
-              <ScenarioIgnitionCoordinates disabled={points.length >= maximumPoints} onAdd={(latitude, longitude) => { setPoints((current) => [...current, { id: pointId(), latitude, longitude }]); setRedoPoints([]); }} />
+              <ScenarioIgnitionCoordinates disabled={points.length >= maximumPoints} onAdd={(latitude, longitude) => { setPoints((current) => [...current, { id: pointId(), latitude, longitude }]); setRedoPoints([]); sceneControllerRef.current?.focusLocation({ latitude, longitude }); }} />
             </> : null}
             {activeStep === "weather" ? <>
               {mode === "synthetic" ? <>
-                <h3 className="font-semibold">Exact base weather</h3><p className="text-xs text-muted-foreground">Select the immutable version used by the Engine. Map appearance and lighting do not change these inputs.</p>
+                <h3 className="font-semibold">Exact base weather</h3><p className="text-xs text-muted-foreground">Select the immutable version used by the Engine. Scene appearance and lighting do not change these inputs.</p>
                 <SelectMenu value={baseWeatherVersion} onValueChange={setBaseWeatherVersion} disabled={Boolean(scenarioId)}><SelectMenuTrigger className="w-full" aria-label="Base weather version"><SelectMenuValue placeholder="Choose an exact weather version" /></SelectMenuTrigger><SelectMenuContent className={portalClass}>{baseWeatherVersion && !weatherDatasets.some((dataset) => dataset.version === baseWeatherVersion) ? <SelectMenuItem value={baseWeatherVersion}>{baseWeatherVersion}</SelectMenuItem> : null}{weatherDatasets.map((dataset) => <SelectMenuItem key={dataset.dataset_id} value={dataset.version} disabled={!dataset.ready}>{dataset.version} · {dataset.source_kind} · {dataset.provider}{dataset.ready ? "" : " · unavailable"}</SelectMenuItem>)}</SelectMenuContent></SelectMenu>
                 {weatherCursor ? <Button disabled={sourcesLoading} onClick={() => { void loadMoreWeather(); }} variant="outline">{sourcesLoading ? "Loading…" : "Load older weather"}</Button> : null}
                 <p className="text-xs text-muted-foreground">{weatherDatasets.find((dataset) => dataset.version === baseWeatherVersion)?.band_names.join(", ")}</p>{weatherDatasets.find((dataset) => dataset.version === baseWeatherVersion) ? <p className="text-xs text-muted-foreground">Fresh for live monitoring until {weatherDatasets.find((dataset) => dataset.version === baseWeatherVersion)?.fresh_until}. Historical artifacts remain selectable when ready.</p> : null}

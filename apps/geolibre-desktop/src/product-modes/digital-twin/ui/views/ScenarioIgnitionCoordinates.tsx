@@ -1,7 +1,7 @@
 import { Button, Input, Label } from "@geolibre/ui";
 import { useState } from "react";
 
-/** Coordinate entry is an alternative to placing an ignition on the native map. */
+/** Enter an ignition coordinate independently of the scene renderer. */
 export function ScenarioIgnitionCoordinates({ disabled, onAdd }: {
   disabled: boolean;
   onAdd: (latitude: number, longitude: number) => void;

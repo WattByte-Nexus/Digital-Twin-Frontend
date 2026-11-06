@@ -1,10 +1,4 @@
 import { readSurveyNetwork, type SurveyNetwork } from "./digital-twin-survey-network";
-import { PathLayer, ScatterplotLayer } from "@deck.gl/layers";
-import {
-  ScenegraphLayer,
-  type ScenegraphLayerProps,
-} from "@deck.gl/mesh-layers";
-import { digitalTwinSurfaceCoordinateKey } from "@geolibre/map/digital-twin-surface-state";
 import type {
   DigitalTwinPowerLineAsset,
   DigitalTwinPowerPoleAsset,
@@ -14,7 +8,6 @@ export const POWER_POLE_MODEL_HEIGHT_METERS = 9.375;
 export const POWER_POLE_HEIGHT_AGL_METERS = 8.5;
 const POWER_POLE_MODEL_SCALE =
   POWER_POLE_HEIGHT_AGL_METERS / POWER_POLE_MODEL_HEIGHT_METERS;
-const POWER_POLE_MODEL_PATH = "/assets/digital-twin/13.8kv_power_pole.glb";
 
 export interface DigitalTwinConductorPath {
   id: string;
@@ -63,19 +56,8 @@ export interface DigitalTwinPowerLineSurfaceOptions {
   surfaceElevations?: ReadonlyMap<string, number>;
 }
 
-export interface DigitalTwinPoleGesture {
-  additive: boolean;
-  screen: [x: number, y: number];
-}
-
-export interface DigitalTwinPowerPoleInteraction {
-  hoveredPoleId: string | null;
-  selectedPoleIds: ReadonlySet<string>;
-  onHover?: (pole: DigitalTwinPowerPole | null) => void;
-  onSelect?: (
-    pole: DigitalTwinPowerPole,
-    gesture: DigitalTwinPoleGesture
-  ) => void;
+export function digitalTwinCoordinateKey(longitude: number, latitude: number): string {
+  return `${longitude.toFixed(7)},${latitude.toFixed(7)}`;
 }
 
 function conductorElevation(
@@ -83,7 +65,7 @@ function conductorElevation(
   surfaceElevations: ReadonlyMap<string, number> | undefined
 ): number {
   const surfaceElevation = surfaceElevations?.get(
-    digitalTwinSurfaceCoordinateKey(coordinate.lon, coordinate.lat)
+    digitalTwinCoordinateKey(coordinate.lon, coordinate.lat)
   );
   return surfaceElevation === undefined
     ? coordinate.elevationM
@@ -159,7 +141,7 @@ export function buildDigitalTwinPowerLineNetwork(
     elevation: number,
     assetId: string
   ): PoleRecord => {
-    const key = digitalTwinSurfaceCoordinateKey(coordinate.lon, coordinate.lat);
+    const key = digitalTwinCoordinateKey(coordinate.lon, coordinate.lat);
     let record = poleRecords.get(key);
     if (!record) {
       record = {
@@ -183,8 +165,8 @@ export function buildDigitalTwinPowerLineNetwork(
       const bearing = bearingBetween(start, end);
       const startElevation = conductorElevation(start, surfaceElevations);
       const endElevation = conductorElevation(end, surfaceElevations);
-      const startKey = digitalTwinSurfaceCoordinateKey(start.lon, start.lat);
-      const endKey = digitalTwinSurfaceCoordinateKey(end.lon, end.lat);
+      const startKey = digitalTwinCoordinateKey(start.lon, start.lat);
+      const endKey = digitalTwinCoordinateKey(end.lon, end.lat);
       recordFor(start, startElevation, line.assetId).bearings.push(bearing);
       recordFor(end, endElevation, line.assetId).bearings.push(bearing);
       const startPoleId = `pole-${startKey}`;
@@ -306,135 +288,3 @@ export function buildDigitalTwinPowerLineNetwork(
   return { conductors, poles, survey };
 }
 
-export function resolveDigitalTwinPowerPoleModelUrl(
-  baseUrl = document.baseURI
-): string {
-  return new URL(POWER_POLE_MODEL_PATH, baseUrl).href;
-}
-
-/** Render canonical conductor geometry and measured or catalog pole models. */
-export function createDigitalTwinPowerLineLayers(
-  network: DigitalTwinPowerLineNetwork,
-  {
-    modelUrl,
-    interaction,
-  }: {
-    modelUrl: string;
-    interaction?: DigitalTwinPowerPoleInteraction;
-  }
-): [
-  PathLayer<DigitalTwinConductorPath>,
-  ScenegraphLayer<DigitalTwinPowerPole>,
-  ScatterplotLayer<DigitalTwinPowerPole>
-] {
-  const gestureFor = (
-    info: { x?: number; y?: number },
-    event: {
-      offsetCenter?: { x: number; y: number };
-      srcEvent?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean };
-    }
-  ): DigitalTwinPoleGesture => ({
-    additive: Boolean(
-      event.srcEvent?.ctrlKey ||
-        event.srcEvent?.metaKey ||
-        event.srcEvent?.shiftKey
-    ),
-    screen: [
-      event.offsetCenter?.x ?? info.x ?? 0,
-      event.offsetCenter?.y ?? info.y ?? 0,
-    ],
-  });
-  const poleEventHandlers: Pick<
-    ScenegraphLayerProps<DigitalTwinPowerPole>,
-    "onHover" | "onClick"
-  > = {
-    onHover: (info) => {
-      interaction?.onHover?.(info.picked ? info.object : null);
-      return Boolean(info.picked);
-    },
-    onClick: (info, event) => {
-      if (!info.object) return false;
-      interaction?.onSelect?.(info.object, gestureFor(info, event));
-      return true;
-    },
-  };
-  const poleInteractionColor = (pole: DigitalTwinPowerPole) =>
-    interaction?.selectedPoleIds.has(pole.id)
-      ? ([245, 158, 11, 255] as const)
-      : interaction?.hoveredPoleId === pole.id
-      ? ([96, 210, 255, 255] as const)
-      : ([255, 255, 255, 255] as const);
-  const interactionUpdateTrigger = [
-    interaction?.hoveredPoleId,
-    ...(interaction?.selectedPoleIds ?? []),
-  ];
-  return [
-    new PathLayer<DigitalTwinConductorPath>({
-      id: "digital-twin-power-line-conductors",
-      data: network.conductors,
-      getPath: (conductor) => conductor.path,
-      getColor: [96, 210, 255, 255],
-      getWidth: 3,
-      widthUnits: "pixels",
-      widthMinPixels: 1,
-      billboard: true,
-      capRounded: false,
-      jointRounded: true,
-      pickable: false,
-    }),
-    new ScenegraphLayer<DigitalTwinPowerPole>({
-      id: "digital-twin-power-line-poles",
-      data: network.poles,
-      scenegraph: modelUrl,
-      _lighting: "pbr",
-      sizeScale: 1,
-      sizeMinPixels: 0,
-      sizeMaxPixels: Number.MAX_SAFE_INTEGER,
-      getPosition: (pole) => pole.position,
-      getOrientation: (pole) => [0, pole.modelYaw, 90],
-      getScale: (pole) => pole.scale,
-      getColor: poleInteractionColor,
-      updateTriggers: {
-        getColor: interactionUpdateTrigger,
-      },
-      pickable: true,
-      autoHighlight: true,
-      highlightColor: [96, 210, 255, 96],
-      ...poleEventHandlers,
-    }),
-    new ScatterplotLayer<DigitalTwinPowerPole>({
-      id: "digital-twin-power-line-pole-pick-halos",
-      data: network.poles,
-      getPosition: (pole) => pole.position,
-      getRadius: 10,
-      radiusUnits: "pixels",
-      radiusMinPixels: 10,
-      radiusMaxPixels: 14,
-      filled: true,
-      stroked: true,
-      getFillColor: (pole) => {
-        const [red, green, blue] = poleInteractionColor(pole);
-        return interaction?.selectedPoleIds.has(pole.id) ||
-          interaction?.hoveredPoleId === pole.id
-          ? [red, green, blue, 28]
-          : [0, 0, 0, 0];
-      },
-      getLineColor: (pole) => {
-        const color = poleInteractionColor(pole);
-        return interaction?.selectedPoleIds.has(pole.id) ||
-          interaction?.hoveredPoleId === pole.id
-          ? color
-          : [0, 0, 0, 0];
-      },
-      getLineWidth: 2,
-      lineWidthUnits: "pixels",
-      updateTriggers: {
-        getFillColor: interactionUpdateTrigger,
-        getLineColor: interactionUpdateTrigger,
-      },
-      pickable: true,
-      ...poleEventHandlers,
-    }),
-
-  ];
-}

@@ -41,20 +41,20 @@ test("simulation history opens a run from its scenario cell", () => {
   );
 });
 
-test("run detail positions graphs beside or below the expandable map and provides playback", () => {
-  assert.match(playbackWorkspaceSource, /aria-label=\{mapExpanded \? "Restore map size" : "Expand map"\}/);
-  assert.match(playbackWorkspaceSource, /setMapExpanded\(\(expanded\) => !expanded\)/);
-  assert.match(playbackWorkspaceSource, /pendingMapBoundsRef\.current = mapCardRef\.current\?\.getBoundingClientRect\(\) \?\? null/);
-  assert.match(playbackWorkspaceSource, /mapCard\.animate\(/);
+test("run detail positions graphs beside or below the expandable scene and provides playback", () => {
+  assert.match(playbackWorkspaceSource, /aria-label=\{sceneExpanded \? "Restore scene size" : "Expand scene"\}/);
+  assert.match(playbackWorkspaceSource, /setSceneExpanded\(\(expanded\) => !expanded\)/);
+  assert.match(playbackWorkspaceSource, /pendingSceneBoundsRef\.current = sceneCardRef\.current\?\.getBoundingClientRect\(\) \?\? null/);
+  assert.match(playbackWorkspaceSource, /sceneCard\.animate\(/);
   assert.match(playbackWorkspaceSource, /prefers-reduced-motion/);
-  assert.match(playbackWorkspaceSource, /mapExpanded \? "lg:grid-cols-1" : "lg:grid-cols-\[minmax\(0,1\.35fr\)_minmax\(360px,0\.8fr\)\]"/);
-  assert.match(playbackWorkspaceSource, /mapExpanded \? "lg:grid-cols-2" : "grid-cols-1"/);
+  assert.match(playbackWorkspaceSource, /sceneExpanded \? "lg:grid-cols-1" : "lg:grid-cols-\[minmax\(0,1\.35fr\)_minmax\(360px,0\.8fr\)\]"/);
+  assert.match(playbackWorkspaceSource, /sceneExpanded \? "lg:grid-cols-2" : "grid-cols-1"/);
   assert.match(playbackWorkspaceSource, /Affected area over time/);
   assert.match(playbackWorkspaceSource, /Active fire cells/);
   assert.match(playbackWorkspaceSource, /aria-label=\{playing \? "Pause playback" : "Play playback"\}/);
   assert.match(playbackWorkspaceSource, /const RUN_PLAYBACK_INTERVAL_MS = 250;/);
   assert.match(playbackWorkspaceSource, /aria-label="Simulation playback tick"/);
-  assert.match(playbackWorkspaceSource, /<\/Card>\s*<Card\s+aria-label="Simulation timeline"/);
+  assert.match(playbackWorkspaceSource, /<\/p>\s*<Card\s+aria-label="Simulation timeline"/);
   assert.doesNotMatch(playbackWorkspaceSource, /absolute bottom-3 left-3 right-3/);
   assert.doesNotMatch(runDetailSource, /Run timeline/);
   assert.match(runTabsSource, /<TabsTrigger value="overview">Overview<\/TabsTrigger>/);

@@ -2,9 +2,8 @@ import {
   Avatar,
   AvatarFallback,
   Button,
-  DEFAULT_DIGITAL_TWIN_MAP_DISPLAY_SETTINGS,
-  DigitalTwinMapSettings,
   Input,
+  Label,
   ScrollArea,
   SelectMenu,
   SelectMenuContent,
@@ -18,7 +17,6 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  type DigitalTwinMapDisplaySettings,
 } from "@geolibre/ui";
 import {
   ArrowLeft,
@@ -43,8 +41,6 @@ export interface SettingsViewProps {
   apiUrl: string;
   theme: "light" | "dark";
   onToggleTheme: () => void;
-  mapDisplaySettings: DigitalTwinMapDisplaySettings;
-  onMapDisplaySettingsChange: (settings: DigitalTwinMapDisplaySettings) => void;
   viewMode: "3d" | "plan";
   onViewModeChange: (mode: "3d" | "plan") => void;
   onOpenScenarios: () => void;
@@ -77,7 +73,7 @@ const SETTINGS_GROUPS: ReadonlyArray<{
   {
     label: "Workspace",
     items: [
-      { id: "workspace-map", label: "Map & display", icon: Map },
+      { id: "workspace-map", label: "Scene & camera", icon: Map },
       {
         id: "workspace-simulation",
         label: "Saved scenarios",
@@ -108,8 +104,6 @@ export function SettingsView({
   apiUrl,
   theme,
   onToggleTheme,
-  mapDisplaySettings,
-  onMapDisplaySettingsChange,
   viewMode,
   onViewModeChange,
   onOpenScenarios,
@@ -338,23 +332,26 @@ export function SettingsView({
                 <AccountPreferencesPage theme={theme} onToggleTheme={onToggleTheme} />
               ) : activeSection === "workspace-map" ? (
                 <>
-                  <DigitalTwinMapSettings
-                    value={mapDisplaySettings}
-                    viewMode={viewMode}
-                    onValueChange={onMapDisplaySettingsChange}
-                    onViewModeChange={onViewModeChange}
-                  />
+                  <div className="space-y-2">
+                    <Label htmlFor="scene-view-mode">Camera view</Label>
+                    <SelectMenu value={viewMode} onValueChange={(mode) => onViewModeChange(mode as "3d" | "plan")}>
+                      <SelectMenuTrigger id="scene-view-mode" className="min-h-11 w-full"><SelectMenuValue /></SelectMenuTrigger>
+                      <SelectMenuContent className={`${theme === "dark" ? "dark" : "theme-light"} surface-glass-overlay min-w-[var(--radix-select-trigger-width)]`}>
+                        <SelectMenuItem value="3d">3D view</SelectMenuItem>
+                        <SelectMenuItem value="plan">Plan view</SelectMenuItem>
+                      </SelectMenuContent>
+                    </SelectMenu>
+                  </div>
                   <div className="flex justify-end">
                     <Button
                       className="min-h-11"
                       onClick={() => {
-                        onMapDisplaySettingsChange(DEFAULT_DIGITAL_TWIN_MAP_DISPLAY_SETTINGS);
                         onViewModeChange("3d");
                       }}
                       type="button"
                       variant="outline"
                     >
-                      Restore map defaults
+                      Restore camera defaults
                     </Button>
                   </div>
                 </>

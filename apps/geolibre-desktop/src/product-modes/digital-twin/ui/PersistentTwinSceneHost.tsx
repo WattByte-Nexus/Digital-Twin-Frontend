@@ -1,19 +1,19 @@
-import type { Map as MapLibreMap } from "maplibre-gl";
+import type { TwinSceneController } from "../scene/types";
 import { type RefObject, useCallback, useEffect, useRef } from "react";
 
-interface PersistentDigitalTwinMapHostProps {
+interface PersistentTwinSceneHostProps {
   contentEl: HTMLElement;
-  mapRef: RefObject<MapLibreMap | null>;
+  sceneControllerRef: RefObject<TwinSceneController | null>;
   onActivate: () => void;
   parkingHostRef: RefObject<HTMLDivElement | null>;
 }
 
-export function PersistentDigitalTwinMapHost({
+export function PersistentTwinSceneHost({
   contentEl,
-  mapRef,
+  sceneControllerRef,
   onActivate,
   parkingHostRef,
-}: PersistentDigitalTwinMapHostProps) {
+}: PersistentTwinSceneHostProps) {
   const resumeFrameRef = useRef<number | null>(null);
 
   const setHost = useCallback(
@@ -26,7 +26,7 @@ export function PersistentDigitalTwinMapHost({
       if (!host) {
         const currentHost = contentEl.parentElement;
         const parkingHost = parkingHostRef.current;
-        mapRef.current?.stop();
+        sceneControllerRef.current?.setActive(false);
         if (!currentHost || !parkingHost || currentHost === parkingHost) return;
 
         const { height, width } = currentHost.getBoundingClientRect();
@@ -43,11 +43,11 @@ export function PersistentDigitalTwinMapHost({
       resumeFrameRef.current = window.requestAnimationFrame(() => {
         resumeFrameRef.current = null;
         if (!host.isConnected || host.clientHeight === 0 || host.clientWidth === 0) return;
-        mapRef.current?.resize();
-        mapRef.current?.triggerRepaint();
+        sceneControllerRef.current?.resize();
+        sceneControllerRef.current?.setActive(true);
       });
     },
-    [contentEl, mapRef, onActivate, parkingHostRef],
+    [contentEl, sceneControllerRef, onActivate, parkingHostRef],
   );
 
   useEffect(
@@ -62,7 +62,7 @@ export function PersistentDigitalTwinMapHost({
   return (
     <div
       className="relative h-full min-h-0 w-full flex-1 overflow-hidden"
-      data-persistent-digital-twin-map-host=""
+      data-persistent-twin-scene-host=""
       ref={setHost}
     />
   );

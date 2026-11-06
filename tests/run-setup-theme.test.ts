@@ -26,9 +26,9 @@ describe("Native run setup design and accepted inputs", () => {
     assert.match(source, /<ArrowLeft aria-hidden="true" \/>/);
     assert.match(source, /<ArrowRight aria-hidden="true" \/>/);
   });
-  it("preserves real ignition placement, drag, removal and undo/redo", () => {
-    assert.match(source, /map.on\("click", handleMapClick\)/);
-    assert.match(source, /marker.on\("dragend"/);
+  it("preserves coordinate entry, removal and undo/redo without scene placement", () => {
+    assert.match(source, /<ScenarioIgnitionCoordinates/);
+    assert.doesNotMatch(source, /maplibre|Marker|handleMapClick|Pause map placement/);
     assert.match(source, /Remove ignition source/);
     assert.match(source, /<Undo2 aria-hidden="true" \/> Undo/);
     assert.match(source, /<Redo2 aria-hidden="true" \/> Redo/);

@@ -41,7 +41,7 @@ import {
   RefreshCw,
   SlidersHorizontal,
 } from "lucide-react";
-import type { Map as MapLibreMap } from "maplibre-gl";
+import type { TwinSceneController } from "../../scene/types";
 import { type ReactNode, type RefObject, useEffect, useMemo, useState } from "react";
 import {
   DEFAULT_DIGITAL_TWIN_RUN_FILTERS,
@@ -61,8 +61,9 @@ interface RunsViewProps {
   error: Error | null;
   isLoading: boolean;
   location: string;
-  mapControllerRef: RefObject<{ getMap: () => MapLibreMap | null } | null>;
-  mapSlot: ReactNode;
+  sceneControllerRef: RefObject<TwinSceneController | null>;
+  sceneSlot: ReactNode;
+  sceneReady: boolean;
   onCreateScenario: () => void;
   onOpenRun: (runId: string) => void;
   onRefresh: () => void;
@@ -123,8 +124,9 @@ export function RunsView({
   error,
   isLoading,
   location,
-  mapControllerRef,
-  mapSlot,
+  sceneControllerRef,
+  sceneSlot,
+  sceneReady,
   onCreateScenario,
   onOpenRun,
   onRefresh,
@@ -226,8 +228,9 @@ export function RunsView({
         apiUrl={apiUrl}
         canCancel={canCancel}
         key={selectedRun.id}
-        mapControllerRef={mapControllerRef}
-        mapSlot={mapSlot}
+        sceneControllerRef={sceneControllerRef}
+        sceneSlot={sceneSlot}
+            sceneReady={sceneReady}
         onBack={onReturnToRuns}
         run={selectedRun}
       />

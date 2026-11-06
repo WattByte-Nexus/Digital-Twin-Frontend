@@ -1,0 +1,24 @@
+export interface TwinCoordinate { longitude: number; latitude: number; elevation?: number }
+export interface TwinBounds { west: number; south: number; east: number; north: number }
+
+/** Camera and lifecycle actions owned by the digital twin viewport. */
+export interface TwinSceneController {
+  focusBounds(bounds: TwinBounds): void;
+  focusLocation(coordinate: TwinCoordinate): void;
+  zoomBy(factor: number): void;
+  setViewMode(mode: "3d" | "plan"): void;
+  resetNorth(): void;
+  getCenter(): TwinCoordinate;
+  resize(): void;
+  setActive(active: boolean): void;
+}
+
+export interface TwinSceneProps {
+  regionId: string;
+  bounds?: TwinBounds;
+  theme: "light" | "dark";
+  viewMode: "3d" | "plan";
+  onReady(controller: TwinSceneController | null): void;
+  onError(error: Error): void;
+  className?: string;
+}

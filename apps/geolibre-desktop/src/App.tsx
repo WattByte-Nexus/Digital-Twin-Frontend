@@ -74,7 +74,6 @@ function AuthorizedWorkspace({ access, navigate, route }: AuthorizedApplicationP
           role: roleLabel(access.roles[0]),
         }}
         organizationName={access.organization.name}
-        showLidar
         showWeather
         themeMode={themeMode}
         onNavigate={(view, resourceId) =>

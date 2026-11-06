@@ -11,8 +11,8 @@ import { SurveyAdministration } from "./SurveyAdministration";
 export interface NativeDataAdministrationProps {
   canPreviewMap?: boolean; apiUrl: string; activeRegionId: string; activeRasterIds: readonly string[]; regions: readonly DigitalTwinRegion[]; canManage: boolean; theme: SurfaceTheme;
   onRegionsChanged: () => void; onAssetsChanged: () => void; onClose: () => void;
-  onPointCloudSelected: (dataset: DigitalTwinReadyPointCloudDataset) => void;
-  onRasterPrepared: (layer: DigitalTwinEarthEngineLayer) => void;
+  onPointCloudSelected?: (dataset: DigitalTwinReadyPointCloudDataset) => void;
+  onRasterPrepared?: (layer: DigitalTwinEarthEngineLayer) => void;
   onRasterRemoved?: (layerId: string) => void;
 }
 

@@ -1,40 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-  SATELLITE_LAYER_ID,
-  TERRAIN_GROUND_LAYER_ID,
-} from "../packages/map/src/satellite-terrain-style";
 import { DEFAULT_WEATHER_SETTINGS } from "../packages/ui/src/components/weather/types";
 import {
   mountainWeatherDateTime,
   weatherSettingsDateMs,
 } from "../apps/geolibre-desktop/src/product-modes/digital-twin/weather-settings-time";
-import { createWeatherSunSimulationController } from "../apps/geolibre-desktop/src/product-modes/digital-twin/weather-sun-simulation";
 import {
   timeOfDayIllumination,
   timeOfDayLightingOverlay,
   timeOfDaySky,
 } from "../apps/geolibre-desktop/src/product-modes/digital-twin/weather-time-of-day-presentation";
-
-function installCanvasStub() {
-  const previousDocument = globalThis.document;
-  Object.defineProperty(globalThis, "document", {
-    configurable: true,
-    value: {
-      createElement: () => ({
-        width: 0,
-        height: 0,
-        getContext: () => null,
-      }),
-    },
-  });
-  return () => {
-    Object.defineProperty(globalThis, "document", {
-      configurable: true,
-      value: previousDocument,
-    });
-  };
-}
 
 describe("weatherSettingsDateMs", () => {
   it("uses the popup's local date and time in manual mode", () => {
@@ -125,97 +100,5 @@ describe("timeOfDaySky", () => {
     assert.ok(twilight.opacity > day.opacity);
     assert.equal(day.opacity, 0);
     assert.notEqual(night.color, twilight.color);
-  });
-});
-
-describe("createWeatherSunSimulationController", () => {
-  it("applies popup time to sky, imagery, and numeric hillshade lighting", () => {
-    const restoreDocument = installCanvasStub();
-    let styleLoaded = false;
-    const layers = new Set<string>([
-      SATELLITE_LAYER_ID,
-      TERRAIN_GROUND_LAYER_ID,
-    ]);
-    const sources = new Map<string, unknown>();
-    const listeners = new Map<string, Set<() => void>>();
-    const paint = new Map<string, unknown>([
-      [`${SATELLITE_LAYER_ID}:raster-brightness-max`, 1],
-      [`${SATELLITE_LAYER_ID}:raster-brightness-min`, 0],
-      [`${SATELLITE_LAYER_ID}:raster-saturation`, 0],
-      [`${TERRAIN_GROUND_LAYER_ID}:hillshade-illumination-direction`, 335],
-      [`${TERRAIN_GROUND_LAYER_ID}:hillshade-illumination-altitude`, 45],
-    ]);
-    const skies: unknown[] = [];
-    const lightingOverlays: unknown[] = [];
-    const map = {
-      addLayer: (layer: { id: string }) => layers.add(layer.id),
-      addSource: (id: string, source: unknown) => sources.set(id, source),
-      getCenter: () => ({ lat: 40, lng: -105 }),
-      getLayer: (id: string) => (layers.has(id) ? { id } : undefined),
-      getLight: () => ({ anchor: "viewport", intensity: 0.5 }),
-      getPaintProperty: (id: string, property: string) =>
-        paint.get(`${id}:${property}`),
-      getSky: () => undefined,
-      getSource: (id: string) => sources.get(id),
-      isStyleLoaded: () => styleLoaded,
-      off: (event: string, listener: () => void) =>
-        listeners.get(event)?.delete(listener),
-      on: (event: string, listener: () => void) => {
-        const eventListeners = listeners.get(event) ?? new Set();
-        eventListeners.add(listener);
-        listeners.set(event, eventListeners);
-      },
-      removeLayer: (id: string) => layers.delete(id),
-      removeSource: (id: string) => sources.delete(id),
-      setLight: () => undefined,
-      setPaintProperty: (id: string, property: string, nextValue: unknown) =>
-        paint.set(`${id}:${property}`, nextValue),
-      setSky: (sky: unknown) => {
-        if (!styleLoaded) throw new Error("Style is not done loading");
-        skies.push(sky);
-      },
-    };
-
-    try {
-      const controller = createWeatherSunSimulationController(
-        map as never,
-        {
-          ...DEFAULT_WEATHER_SETTINGS,
-          date: "2026-08-07",
-          hour: 2,
-          minute: 0,
-        },
-        (overlay) => lightingOverlays.push(overlay)
-      );
-
-      assert.ok(lightingOverlays.length > 0);
-      assert.equal(skies.length, 0);
-
-      styleLoaded = true;
-      for (const listener of listeners.get("style.load") ?? []) listener();
-      assert.ok(skies.length > 0);
-      assert.equal(
-        typeof paint.get(
-          `${TERRAIN_GROUND_LAYER_ID}:hillshade-illumination-direction`
-        ),
-        "number"
-      );
-      assert.equal(
-        typeof paint.get(
-          `${TERRAIN_GROUND_LAYER_ID}:hillshade-illumination-altitude`
-        ),
-        "number"
-      );
-      assert.ok(
-        (paint.get(`${SATELLITE_LAYER_ID}:raster-brightness-max`) as number) < 1
-      );
-
-      controller.destroy();
-      controller.destroy();
-      assert.equal(listeners.get("style.load")?.size, 0);
-      assert.equal(paint.get(`${SATELLITE_LAYER_ID}:raster-brightness-max`), 1);
-    } finally {
-      restoreDocument();
-    }
   });
 });
