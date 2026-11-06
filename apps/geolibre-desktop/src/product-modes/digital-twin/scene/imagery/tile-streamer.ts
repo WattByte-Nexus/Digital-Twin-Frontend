@@ -29,6 +29,11 @@ function parentTile(tile: ImageryTile): ImageryTile {
   return { x, y, z, key: `${z}/${x}/${y}` };
 }
 
+function covers(ancestor: ImageryTile, tile: ImageryTile) {
+  const scale = 2 ** (tile.z - ancestor.z);
+  return tile.z >= ancestor.z && Math.floor(tile.x / scale) === ancestor.x && Math.floor(tile.y / scale) === ancestor.y;
+}
+
 /** One source's bounded request and GPU-resource ownership. Failures require explicit retry. */
 export function createTileStreamer<Resource extends ImageryResource>(
   minZoom: number,
@@ -63,12 +68,25 @@ export function createTileStreamer<Resource extends ImageryResource>(
 
   function visibleKeys() {
     const visible = new Set<string>();
+    const available = [...entries.values()].filter(entry => entry.resource).sort((a, b) => a.tile.z - b.tile.z);
     for (const tile of selected) {
       let candidate = tile;
+      let covered = false;
       while (candidate.z >= minZoom) {
-        if (entries.get(candidate.key)?.resource) { visible.add(candidate.key); break; }
+        if (entries.get(candidate.key)?.resource) { visible.add(candidate.key); covered = true; break; }
         if (candidate.z === 0) break;
         candidate = parentTile(candidate);
+      }
+      if (covered) continue;
+      // Zooming out can skip beyond the cached parent. Keep loaded descendants
+      // in their geographic positions until new coverage arrives. Prefer the
+      // coarsest available patches so redundant child meshes do not overlap.
+      const patches: ImageryTile[] = [];
+      for (const { tile: cached } of available) {
+        if (covers(tile, cached) && !patches.some(patch => covers(patch, cached))) {
+          patches.push(cached);
+          visible.add(cached.key);
+        }
       }
     }
     return visible;
@@ -91,8 +109,11 @@ export function createTileStreamer<Resource extends ImageryResource>(
   function makeRoom() {
     if (entries.size < IMAGERY_RESIDENT_LIMIT) return true;
     const visible = visibleKeys();
-    const candidate = [...entries].filter(([key, entry]) => !requested.has(key) && !visible.has(key) && !entry.request)
-      .sort((a, b) => a[1].used - b[1].used)[0];
+    // Reclaim hidden cache entries first. If every remaining entry is retained
+    // coverage, release its oldest patch so replacement requests can still
+    // advance within the hard memory limit.
+    const candidate = [...entries].filter(([key, entry]) => !requested.has(key) && !entry.request)
+      .sort((a, b) => Number(visible.has(a[0])) - Number(visible.has(b[0])) || a[1].used - b[1].used)[0];
     if (!candidate) return false;
     candidate[1].resource?.dispose();
     entries.delete(candidate[0]);

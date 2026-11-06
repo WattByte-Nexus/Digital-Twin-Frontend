@@ -69,23 +69,23 @@ async function setImageryToken(page: Page, token: string) {
   }, token);
 }
 
-async function quadrantTile(page: Page): Promise<Buffer> {
-  const encoded = await page.evaluate(() => {
+async function imageryTile(page: Page, solid = false): Promise<Buffer> {
+  const encoded = await page.evaluate(uniform => {
     const tile = document.createElement("canvas");
     tile.width = tile.height = 256;
     const context = tile.getContext("2d")!;
     for (const [x, y, color] of [[0, 0, "#ff0000"], [128, 0, "#00ff00"], [0, 128, "#0000ff"], [128, 128, "#ffff00"]] as const) {
-      context.fillStyle = color;
+      context.fillStyle = uniform ? "#ff0000" : color;
       context.fillRect(x, y, 128, 128);
     }
     return tile.toDataURL("image/png").split(",")[1];
-  });
+  }, solid);
   return Buffer.from(encoded, "base64");
 }
 
 test("satellite tiles align with geography and stream through camera changes", async ({ page }) => {
   await installNativeEngine(page);
-  const png = await quadrantTile(page);
+  const png = await imageryTile(page);
   const requests: { x: number; y: number; z: number }[] = [];
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
@@ -155,9 +155,47 @@ test("satellite tiles align with geography and stream through camera changes", a
   expect(errors).toEqual([]);
 });
 
+for (const view of ["Plan view", "3D view"]) test(`zooming out in ${view} keeps imagery visible while coarser tiles are delayed`, async ({ page }) => {
+  await installNativeEngine(page);
+  // A uniform tile remains saturated even when old detail is minified.
+  const png = await imageryTile(page, true);
+  let delay = false;
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", async route => {
+    if (delay) await gate;
+    await route.fulfill({ contentType: "image/png", body: png });
+  });
+  try {
+    await page.goto(`/regions/${fixtures.region.region_id}/live`);
+    const canvas = page.getByTestId("twin-scene");
+    await page.getByRole("button", { name: view, exact: true }).click();
+    await setImageryToken(page, "imagery-test");
+    await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+    delay = true;
+    for (let step = 0; step < 10; step++) {
+      await page.getByRole("button", { name: "Zoom out", exact: true }).click();
+      const screenshot = await canvas.screenshot();
+      const pixel = await page.evaluate(async encoded => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${encoded}`;
+        await image.decode();
+        const sample = document.createElement("canvas");
+        sample.width = image.width; sample.height = image.height;
+        const context = sample.getContext("2d")!;
+        context.drawImage(image, 0, 0);
+        return [...context.getImageData(Math.floor(image.width / 2), Math.floor(image.height / 2), 1, 1).data].slice(0, 3);
+      }, screenshot.toString("base64"));
+      expect(Math.max(...pixel) - Math.min(...pixel), `imagery disappeared at zoom-out step ${step + 1}`).toBeGreaterThan(150);
+    }
+    release();
+    await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+  } finally { release(); }
+});
+
 test("imagery configuration and provider failures recover without replacing the canvas", async ({ page }) => {
   await installNativeEngine(page);
-  const png = await quadrantTile(page);
+  const png = await imageryTile(page);
   let denied = true;
   let requestCount = 0;
   await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", async route => {

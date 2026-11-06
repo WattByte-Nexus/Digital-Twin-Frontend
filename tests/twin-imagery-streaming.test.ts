@@ -132,6 +132,34 @@ test("covering parents stay visible until their selected children are ready", as
   f.streamer.dispose();
 });
 
+test("zooming out keeps cached descendants visible until replacement coverage loads", async () => {
+  const f = fixture(7);
+  const children = [tile(8, 8), tile(9, 8), tile(8, 9), tile(9, 9)];
+  f.streamer.setSelection(children);
+  await settle();
+  for (const request of f.requests) request.finish();
+  await settle();
+  const oldCoverage = f.resources.find(resource => resource.key === "9/4/4")!;
+  f.streamer.setSelection([tile(1, 1, 7)]);
+  await settle();
+  assert.equal(oldCoverage.visible, true, "loaded coverage survives a multi-level zoom-out");
+  assert.ok(f.resources.filter(resource => children.some(child => child.key === resource.key)).every(resource => !resource.visible),
+    "use the coarsest cached coverage without drawing redundant descendants");
+  const replacement = f.requests.find(request => request.tile.key === "7/1/1")!;
+  replacement.fail(new ImageryLoadError(false, true));
+  await settle();
+  assert.equal(oldCoverage.visible, true, "a failed replacement does not erase existing imagery");
+  f.streamer.retry();
+  await settle();
+  f.requests.at(-1)!.finish();
+  await settle();
+  assert.equal(oldCoverage.visible, false);
+  assert.equal(f.resources.at(-1)!.visible, true);
+  f.streamer.setSelection([tile(3, 3, 7)]);
+  assert.ok(f.resources.every(resource => !resource.visible), "unrelated old imagery is hidden after a pan");
+  f.streamer.dispose();
+});
+
 test("the resident cache is hard capped and evicted GPU resources are released once", async () => {
   const f = fixture();
   let completed = 0;
