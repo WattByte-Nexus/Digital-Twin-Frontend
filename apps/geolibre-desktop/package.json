@@ -97,7 +97,9 @@
     "sql.js": "^1.14.0",
     "three": "^0.185.1",
     "zod": "^4.4.3",
-    "@deck.gl/maplibre": "^9.4.1"
+    "@deck.gl/maplibre": "^9.4.1",
+    "@mapbox/vector-tile": "^3.0.0",
+    "pbf": "^5.1.2"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.3.2",

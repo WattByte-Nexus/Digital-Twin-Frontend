@@ -1,12 +1,10 @@
+import { createImageryTileResource } from "./imagery-tile";
 import type { TerrainSurface } from "../terrain/terrain";
 import type { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
-import { Color3 } from "@babylonjs/core/Maths/math.color";
-import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
-import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import type { Scene } from "@babylonjs/core/scene";
 import type { TwinLocalFrame } from "../camera";
-import { createImageryTileVertexData, selectImageryTiles } from "./tile-geometry";
+import { selectImageryTiles } from "./tile-geometry";
 import { createTileStreamer, ImageryLoadError } from "./tile-streamer";
 import type { ImagerySource, ImageryStatus, ImageryTile } from "./types";
 
@@ -73,30 +71,7 @@ export function createImageryLayer(
   const streamer = createTileStreamer(source.minZoom, async (tile, signal) => {
     const texture = await loadTexture(scene, source, tile, signal);
     if (signal.aborted || disposed) { texture.dispose(); throw new ImageryLoadError(); }
-    const mesh = new Mesh(`satellite-${tile.key}`, scene);
-    const material = new StandardMaterial(`satellite-${tile.key}`, scene);
-    try {
-      createImageryTileVertexData(tile, navigation.getFrame(), terrain?.sample).applyToMesh(mesh, true);
-      mesh.isPickable = false;
-      mesh.setEnabled(false);
-      material.disableLighting = true;
-      material.emissiveColor = Color3.White();
-      material.diffuseTexture = texture;
-      material.specularColor = Color3.Black();
-      material.backFaceCulling = false;
-      // Coverage swaps already prevent parent/child overlap. Keep real depth:
-      // slope-scaled polygon offset pulls near-vertical terrain skirts through
-      // the ground and exposes them as tall fins at tile boundaries.
-      mesh.material = material;
-    } catch {
-      mesh.dispose(); material.dispose(); texture.dispose();
-      throw new ImageryLoadError();
-    }
-    return {
-      setVisible(visible: boolean) { mesh.setEnabled(visible); },
-      reproject(frame: TwinLocalFrame) { createImageryTileVertexData(tile, frame, terrain?.sample).applyToMesh(mesh, true); },
-      dispose() { mesh.dispose(); material.dispose(); texture.dispose(); },
-    };
+    return createImageryTileResource(scene, navigation, tile, texture, terrain);
   }, onStatus);
 
   return {
@@ -114,7 +89,7 @@ export function createImageryLayer(
       lastTerrainRevision = terrain?.revision ?? -1;
       lastFrame = frame;
       lastCamera = state;
-      streamer.setSelection(selectImageryTiles(camera, frame, source));
+      streamer.setSelection(selectImageryTiles(camera, frame, source, terrain?.elevationRange));
     },
     setActive: streamer.setActive,
     retry: streamer.retry,

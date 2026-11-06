@@ -1,5 +1,7 @@
 import {
   Button,
+  DigitalTwinReferenceControls,
+  DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS,
   Dialog,
   DialogContent,
   DialogHeader,
@@ -65,7 +67,7 @@ import { type ScenarioRunRequest } from "./simulation-flow";
 import { PersistentTwinSceneHost } from "./PersistentTwinSceneHost";
 import { TwinScene } from "../scene/TwinScene";
 import type { TwinSceneController } from "../scene/types";
-import { resolveTwinImagerySource, type TwinBasemap } from "../scene/imagery/source";
+import { DEFAULT_TWIN_VIEW_LOCATION, resolveTwinImagerySource, resolveTwinReferenceSource, type TwinBasemap } from "../scene/imagery/source";
 import type { ImageryStatus } from "../scene/imagery/types";
 import { TwinImageryAttribution, TwinImageryControls } from "./imagery/TwinImageryControls";
 import { AssetsView } from "./assets/AssetsView";
@@ -338,19 +340,23 @@ export function DigitalTwinMapWorkspace({
   const [engineHealth, setEngineHealth] = useState<EngineHealthLoadState>("checking");
   const [basemap, setBasemap] = useState<TwinBasemap>("satellite");
   const [imagerySource, setImagerySource] = useState(() => resolveTwinImagerySource("satellite"));
+  const [referenceSource, setReferenceSource] = useState(() => resolveTwinReferenceSource());
+  const [referenceSettings, setReferenceSettings] = useState(DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS);
+  const [referenceStatus, setReferenceStatus] = useState<ImageryStatus["phase"]>("loading");
+  const [referenceRetryGeneration, setReferenceRetryGeneration] = useState(0);
   const [imageryRetryGeneration, setImageryRetryGeneration] = useState(0);
   const [terrainEnabled, setTerrainEnabled] = useState(true);
   const [terrainRetryGeneration, setTerrainRetryGeneration] = useState(0);
-  const [terrainStatus, setTerrainStatus] = useState<ImageryStatus>({ phase: "loading", loaded: 0, pending: 0, failed: 0 });
-  const [physicsTestGeneration, setPhysicsTestGeneration] = useState(0);
-  const [physicsTestStatus, setPhysicsTestStatus] = useState<"idle" | "loading" | "running" | "error">("idle");
-  const [imageryStatus, setImageryStatus] = useState<ImageryStatus>({
-    phase: "loading", loaded: 0, pending: 0, failed: 0,
-  });
+  const [terrainStatus, setTerrainStatus] = useState<ImageryStatus["phase"]>("loading");
+  // Tile counters stay on the scene for diagnostics. The workspace only renders
+  // phase changes, not every tile completion during navigation.
+  const [imageryStatus, setImageryStatus] = useState<ImageryStatus["phase"]>("loading");
   useEffect(() => {
     const refresh = () => {
       const source = resolveTwinImagerySource(basemap);
       setImagerySource((current) => current?.urlTemplate === source?.urlTemplate ? current : source);
+      const references = basemap === "none" ? null : resolveTwinReferenceSource();
+      setReferenceSource(current => current?.urlTemplate === references?.urlTemplate ? current : references);
     };
     // Mount may follow the runtime environment provider's initial settings load.
     refresh();
@@ -665,11 +671,12 @@ export function DigitalTwinMapWorkspace({
     sceneControllerRef.current?.setViewMode(mode);
   };
   const selectedRegionBounds = activeCatalogRegion?.bounds;
-  const canZoomToSelectedRegion = sceneController !== null && selectedRegionBounds !== undefined;
+  const frameViewLabel = selectedRegionBounds ? "Zoom to selected region" : "Reset map view";
   const zoomIn = () => sceneControllerRef.current?.zoomBy(1.25);
   const zoomOut = () => sceneControllerRef.current?.zoomBy(0.8);
-  const zoomToSelectedRegion = () => {
+  const frameView = () => {
     if (selectedRegionBounds) sceneControllerRef.current?.focusBounds(selectedRegionBounds);
+    else sceneControllerRef.current?.resetView(DEFAULT_TWIN_VIEW_LOCATION);
   };
 
   const openSearchResult = (action: () => void) => {
@@ -733,13 +740,16 @@ export function DigitalTwinMapWorkspace({
         onReady={handleSceneReady}
         onError={setSceneError}
         imagerySource={imagerySource}
-        onImageryStatus={setImageryStatus}
+        basemap={basemap}
+        referenceSource={referenceSource}
+        referenceSettings={referenceSettings}
+        referenceRetryGeneration={referenceRetryGeneration}
+        onReferenceStatus={status => setReferenceStatus(status.phase)}
+        onImageryStatus={status => setImageryStatus(status.phase)}
         imageryRetryGeneration={imageryRetryGeneration}
         terrainEnabled={terrainEnabled && Boolean(imagerySource)}
         terrainRetryGeneration={terrainRetryGeneration}
-        onTerrainStatus={setTerrainStatus}
-        physicsTestGeneration={physicsTestGeneration}
-        onPhysicsTestStatus={setPhysicsTestStatus}
+        onTerrainStatus={status => setTerrainStatus(status.phase)}
       />
       {imagerySource ? (
         <div className="pointer-events-none absolute inset-x-4 bottom-2 z-10 flex justify-end">
@@ -784,11 +794,11 @@ export function DigitalTwinMapWorkspace({
               type="button"
               variant="secondary"
               size="icon"
-              className={`${FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME} border-0 disabled:opacity-100`}
-              disabled={!canZoomToSelectedRegion}
-              aria-label="Zoom to selected region"
-              title="Zoom to selected region"
-              onClick={zoomToSelectedRegion}
+              className={`${FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME} border-0`}
+              disabled={sceneController === null}
+              aria-label={frameViewLabel}
+              title={frameViewLabel}
+              onClick={frameView}
             >
               <Maximize aria-hidden="true" className="size-4 text-foreground" strokeWidth={2.5} />
             </Button>
@@ -895,7 +905,7 @@ export function DigitalTwinMapWorkspace({
                     <TwinImageryControls
                       terrainEnabled={terrainEnabled}
                       terrainStatus={terrainStatus}
-                      onTerrainChange={enabled => { setPhysicsTestGeneration(0); setTerrainEnabled(enabled); }}
+                      onTerrainChange={setTerrainEnabled}
                       onTerrainRetry={() => setTerrainRetryGeneration(generation => generation + 1)}
                       basemap={basemap}
                       source={imagerySource}
@@ -907,25 +917,9 @@ export function DigitalTwinMapWorkspace({
                         ? () => requestWorkspaceChange(onOpenExpertWorkspace)
                         : undefined}
                     />
-                    <Button
-                      size="sm" variant="ghost"
-                      disabled={!sceneController || physicsTestStatus === "loading" || (terrainEnabled && terrainStatus.phase === "loading")}
-                      className="min-h-11 motion-safe:active:scale-[0.97]"
-                      onClick={() => {
-                        setBasemap("satellite");
-                        changeViewMode("3d");
-                        setPhysicsTestGeneration(generation => generation + 1);
-                      }}
-                    >
-                      <FlaskConical aria-hidden="true" className="size-4" />
-                      {physicsTestStatus === "loading" ? "Loading physics…" : "Drop objects"}
-                    </Button>
-                    {physicsTestGeneration > 0 ? (
-                      <Button size="sm" variant="ghost" className="min-h-11" onClick={() => setPhysicsTestGeneration(0)}>
-                        Clear objects
-                      </Button>
-                    ) : null}
-                    {physicsTestStatus === "error" ? <span role="alert" className="text-sm text-destructive">Physics unavailable. Try again.</span> : null}
+                    <DigitalTwinReferenceControls value={referenceSettings} onValueChange={setReferenceSettings}
+                      theme={activeThemeMode} disabled={!referenceSource || basemap === "none"} error={referenceStatus === "error"}
+                      onRetry={() => setReferenceRetryGeneration(generation => generation + 1)} />
                     <SceneCameraControls
                       controller={sceneController}
                       viewMode={viewMode}
@@ -1082,11 +1076,11 @@ export function DigitalTwinMapWorkspace({
               <CommandSeparator />
               <CommandGroup heading="Scene camera">
                 <CommandItem
-                  disabled={!canZoomToSelectedRegion}
-                  onSelect={() => runCommand(zoomToSelectedRegion)}
+                  disabled={sceneController === null}
+                  onSelect={() => runCommand(frameView)}
                 >
                   <Maximize aria-hidden="true" />
-                  Zoom to selected region
+                  {frameViewLabel}
                 </CommandItem>
                 <CommandItem onSelect={() => runCommand(() => changeViewMode("3d"))}>
                   <Mountain aria-hidden="true" />

@@ -1,7 +1,7 @@
 import type { SkySpecification } from "maplibre-gl";
 
-const DAY_SKY = [136, 198, 252] as const;
-const DAY_HORIZON = [248, 250, 252] as const;
+export const DAY_SKY = [136, 198, 252] as const;
+export const DAY_HORIZON = [248, 250, 252] as const;
 const NIGHT_SKY = [7, 17, 31] as const;
 const NIGHT_HORIZON = [17, 24, 39] as const;
 const TWILIGHT_HORIZON = [219, 126, 91] as const;

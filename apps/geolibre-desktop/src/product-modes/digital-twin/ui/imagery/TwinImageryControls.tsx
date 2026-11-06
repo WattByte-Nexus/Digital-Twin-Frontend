@@ -10,12 +10,12 @@ import mapboxLogo from "./mapbox-logo.svg";
 
 export interface TwinImageryControlsProps {
   terrainEnabled: boolean;
-  terrainStatus: ImageryStatus;
+  terrainStatus: ImageryStatus["phase"];
   onTerrainChange(enabled: boolean): void;
   onTerrainRetry(): void;
   basemap: TwinBasemap;
   source: ImagerySource | null;
-  status: ImageryStatus;
+  status: ImageryStatus["phase"];
   theme: "light" | "dark";
   onBasemapChange(basemap: TwinBasemap): void;
   onRetry(): void;
@@ -24,14 +24,13 @@ export interface TwinImageryControlsProps {
 
 export function TwinImageryControls({ terrainEnabled, terrainStatus, onTerrainChange, onTerrainRetry, basemap, source, status, theme, onBasemapChange, onRetry, onOpenConfiguration }: TwinImageryControlsProps) {
   const enabled = basemap !== "none";
-  const phase = !enabled ? "disabled" : !source ? "unconfigured" : status.phase;
+  const phase = !enabled ? "disabled" : !source ? "unconfigured" : status;
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <Button
           variant="ghost" size="sm" className="min-h-11 shrink-0 motion-safe:active:scale-[0.97]"
           aria-label="Map surface" data-testid="imagery-status" data-phase={phase}
-          data-loaded={status.loaded} data-pending={status.pending} data-failed={status.failed}
         >
           <Image aria-hidden="true" className="size-4" /> Surface
         </Button>
@@ -49,8 +48,8 @@ export function TwinImageryControls({ terrainEnabled, terrainStatus, onTerrainCh
         <DropdownMenuCheckboxItem checked={terrainEnabled && enabled} disabled={!source || !enabled} onCheckedChange={onTerrainChange} className="min-h-11 rounded-lg">
           Terrain
         </DropdownMenuCheckboxItem>
-        {terrainEnabled && enabled && terrainStatus.phase === "loading" ? <p role="status" className="px-2 py-2 text-xs text-muted-foreground">Loading elevation…</p> : null}
-        {terrainEnabled && enabled && terrainStatus.phase === "error" ? (
+        {terrainEnabled && enabled && terrainStatus === "loading" ? <p role="status" className="px-2 py-2 text-xs text-muted-foreground">Loading elevation…</p> : null}
+        {terrainEnabled && enabled && terrainStatus === "error" ? (
           <>
             <p role="status" className="max-w-72 px-2 py-2 text-sm text-muted-foreground">Some elevation tiles could not load.</p>
             <DropdownMenuItem onSelect={onTerrainRetry} className="min-h-11 rounded-lg"><RotateCw aria-hidden="true" className="size-4" />Retry terrain</DropdownMenuItem>
@@ -64,14 +63,14 @@ export function TwinImageryControls({ terrainEnabled, terrainStatus, onTerrainCh
             {onOpenConfiguration ? <DropdownMenuItem className="min-h-11 rounded-lg" onSelect={onOpenConfiguration}>Open expert workspace</DropdownMenuItem> : null}
           </>
         ) : null}
-        {enabled && source && (status.phase === "error" || status.failed > 0) ? (
+        {enabled && source && status === "error" ? (
           <>
             <DropdownMenuSeparator />
             <p role="status" className="max-w-72 px-2 py-2 text-sm text-muted-foreground">Some map tiles could not load. Check the connection or Mapbox token and retry.</p>
             <DropdownMenuItem className="min-h-11 rounded-lg" onSelect={onRetry}><RotateCw aria-hidden="true" className="size-4" />Retry map</DropdownMenuItem>
           </>
         ) : null}
-        {enabled && source && status.phase === "unsupported" ? <p role="status" className="max-w-72 px-2 py-2 text-sm text-muted-foreground">Map coverage ends at approximately 85° north and south.</p> : null}
+        {enabled && source && status === "unsupported" ? <p role="status" className="max-w-72 px-2 py-2 text-sm text-muted-foreground">Map coverage ends at approximately 85° north and south.</p> : null}
       </DropdownMenuContent>
     </DropdownMenu>
   );

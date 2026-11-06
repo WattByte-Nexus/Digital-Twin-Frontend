@@ -2,7 +2,7 @@ import { pointToTileFraction } from "@mapbox/tilebelt";
 import type { createTwinCamera } from "../camera";
 import { selectImageryTiles } from "../imagery/tile-geometry";
 import { createTileStreamer, ImageryLoadError } from "../imagery/tile-streamer";
-import type { ImagerySource, ImageryStatus } from "../imagery/types";
+import type { ImagerySource, ImageryStatus, ImageryTile } from "../imagery/types";
 
 /** The same public Terrarium source used by the former MapLibre terrain control. */
 export const TERRAIN_SOURCE: ImagerySource = {
@@ -20,6 +20,28 @@ export function decodeTerrarium(rgba: Uint8ClampedArray): Float32Array {
 export interface TerrainSurface {
   sample(longitude: number, latitude: number): number | undefined;
   readonly revision: number;
+  readonly elevationRange: readonly [number, number] | undefined;
+  revisionFor(tile: ImageryTile): string;
+}
+
+/** Only DEMs intersecting this imagery tile can change its surface. Include a
+ * DEM pixel around each edge for bilinear sampling, including date-line wrap.
+ */
+export function terrainTileRevision(tiles: Iterable<{ tile: ImageryTile; revision: number }>, area: ImageryTile): string {
+  const scale = 2 ** area.z;
+  const west = area.x / scale, east = (area.x + 1) / scale;
+  const north = area.y / scale, south = (area.y + 1) / scale;
+  const revisions: number[] = [];
+  for (const { tile, revision } of tiles) {
+    const count = 2 ** tile.z;
+    const padding = 1 / (256 * count);
+    if ((tile.y + 1) / count + padding < north || tile.y / count - padding > south) continue;
+    const left = tile.x / count - padding, right = (tile.x + 1) / count + padding;
+    if ((left <= east && right >= west)
+      || (left - 1 <= east && right - 1 >= west)
+      || (left + 1 <= east && right + 1 >= west)) revisions.push(revision);
+  }
+  return revisions.join(",");
 }
 
 /** Sample pixel centers across tile boundaries using the finest resident elevation. */
@@ -74,6 +96,14 @@ export function sampleTerrainElevation(heights: ReadonlyMap<string, Float32Array
 /** CPU elevation ownership is independent of basemap textures and style changes. */
 export function createTerrain(navigation: ReturnType<typeof createTwinCamera>, onStatus: (status: ImageryStatus) => void) {
   const heights = new Map<string, Float32Array>();
+  const versions = new Map<string, { tile: ImageryTile; revision: number }>();
+  const ranges = new Map<string, readonly [number, number]>();
+  let elevationRange: readonly [number, number] | undefined;
+  function updateRange() {
+    let low = Infinity, high = -Infinity;
+    for (const range of ranges.values()) { low = Math.min(low, range[0]); high = Math.max(high, range[1]); }
+    elevationRange = ranges.size ? [low, high] : undefined;
+  }
   let revision = 0;
   let lastView = "";
   let lastFrame = navigation.getFrame();
@@ -94,11 +124,19 @@ export function createTerrain(navigation: ReturnType<typeof createTwinCamera>, o
       data = decodeTerrarium(context.getImageData(0, 0, 256, 256).data);
     } finally { bitmap.close(); }
     heights.set(tile.key, data);
+    // Scan once on decode, never during camera movement or mesh rebuilding.
+    let low = Infinity, high = -Infinity;
+    for (const height of data) { low = Math.min(low, height); high = Math.max(high, height); }
+    ranges.set(tile.key, [low, high]);
+    updateRange();
     revision++;
+    versions.set(tile.key, { tile, revision });
     return {
       setVisible() {},
       dispose() {
-        if (heights.get(tile.key) === data) { heights.delete(tile.key); revision++; }
+        if (heights.get(tile.key) === data) {
+          heights.delete(tile.key); versions.delete(tile.key); ranges.delete(tile.key); updateRange(); revision++;
+        }
       },
     };
   }, onStatus);
@@ -106,15 +144,17 @@ export function createTerrain(navigation: ReturnType<typeof createTwinCamera>, o
   return {
     sample: (longitude: number, latitude: number) => sampleTerrainElevation(heights, longitude, latitude),
     get revision() { return revision; },
+    get elevationRange() { return elevationRange; },
+    revisionFor: (tile: ImageryTile) => terrainTileRevision(versions.values(), tile),
     update() {
       const { camera } = navigation;
       const frame = navigation.getFrame();
       const engine = camera.getEngine();
       const view = [camera.alpha, camera.beta, camera.radius, camera.target.x, camera.target.y, camera.target.z,
-        camera.mode, engine.getRenderWidth(), engine.getRenderHeight()].join(",");
+        camera.mode, engine.getRenderWidth(), engine.getRenderHeight(), elevationRange?.[0], elevationRange?.[1]].join(",");
       if (view === lastView && frame === lastFrame) return;
       lastView = view; lastFrame = frame;
-      streamer.setSelection(selectImageryTiles(camera, frame, TERRAIN_SOURCE));
+      streamer.setSelection(selectImageryTiles(camera, frame, TERRAIN_SOURCE, elevationRange));
     },
     setActive: streamer.setActive,
     retry: streamer.retry,

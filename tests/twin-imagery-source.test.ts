@@ -50,11 +50,11 @@ test("the default navigation view preserves the existing Golden-area location", 
   assert.deepEqual(DEFAULT_TWIN_VIEW_LOCATION, { longitude: -105.2211, latitude: 39.7555 });
 });
 
-test("regular map uses the Streets raster style through the same bounded tile pipeline", () => {
+test("regular map uses Streets vector data so labels and details remain toggleable", () => {
   const source = resolveTwinImagerySource("map", { VITE_MAPBOX_ACCESS_TOKEN: "pk.example&value" });
   assert.ok(source);
   const url = new URL(source.urlTemplate);
-  assert.match(url.pathname, /^\/styles\/v1\/mapbox\/streets-v12\/tiles\/256\//);
+  assert.match(url.pathname, /^\/v4\/mapbox\.mapbox-streets-v8\//);
   assert.equal(url.searchParams.get("access_token"), "pk.example&value");
   assert.equal(source.id, "mapbox-streets");
   assert.equal(source.tileSize, 256);

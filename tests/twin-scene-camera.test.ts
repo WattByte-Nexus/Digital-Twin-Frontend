@@ -46,6 +46,32 @@ test("focus rebases around geographic coordinates and pan changes the returned l
   } finally { f.cleanup(); }
 });
 
+test("reset view restores location, scale and north while preserving the selected view mode", () => {
+  const f = fixture();
+  try {
+    const home = { longitude: -105.2211, latitude: 39.7555 };
+    for (const mode of ["3d", "plan"] as const) {
+      f.controller.setViewMode(mode);
+      f.controller.focusLocation({ longitude: 130, latitude: -30 });
+      f.controller.zoomBy(4);
+      f.camera.alpha = 1;
+      f.camera.inertialRadiusOffset = 10;
+      f.camera.movement.panAccumulatedPixels.setAll(100);
+      f.controller.resetView(home);
+      assert.ok(Math.abs(f.controller.getCenter().longitude - home.longitude) < 1e-9);
+      assert.equal(f.controller.getCenter().latitude, home.latitude);
+      assert.equal(f.camera.radius, 1000);
+      assert.equal(f.camera.alpha, -Math.PI / 2);
+      assert.equal(f.camera.beta, mode === "plan" ? 0.01 : Math.PI / 3);
+      assert.equal(f.camera.mode, mode === "plan" ? Camera.ORTHOGRAPHIC_CAMERA : Camera.PERSPECTIVE_CAMERA);
+      assert.equal(f.camera.inertialRadiusOffset, 0);
+      assert.equal(f.camera.movement.panAccumulatedPixels.length(), 0);
+    }
+    f.controller.setViewMode("3d");
+    assert.equal(f.camera.beta, Math.PI / 3);
+  } finally { f.cleanup(); }
+});
+
 test("both poles support focus, geographic bounds and finite local navigation", () => {
   const f = fixture();
   try {

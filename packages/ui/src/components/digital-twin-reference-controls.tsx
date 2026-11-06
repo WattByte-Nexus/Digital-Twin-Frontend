@@ -1,0 +1,43 @@
+import { Fragment } from "react";
+import { Layers3 } from "lucide-react";
+import { Button } from "./button";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "./dropdown-menu";
+import { DEFAULT_DIGITAL_TWIN_MAP_DISPLAY_SETTINGS, type DigitalTwinMapDisplaySettings } from "./digital-twin-map-toolbar";
+import { surfaceThemeClassName, type SurfaceTheme } from "../lib/surface-theme";
+
+export type DigitalTwinReferenceSettings = Pick<DigitalTwinMapDisplaySettings,
+  "placeLabels" | "roadLabels" | "poiLabels" | "waterLabels" | "roads" | "water" | "buildings" | "parks" | "boundaries">;
+
+export const DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS: DigitalTwinReferenceSettings = Object.fromEntries(
+  ["placeLabels", "roadLabels", "poiLabels", "waterLabels", "roads", "water", "buildings", "parks", "boundaries"]
+    .map(key => [key, DEFAULT_DIGITAL_TWIN_MAP_DISPLAY_SETTINGS[key as keyof DigitalTwinReferenceSettings]]),
+) as DigitalTwinReferenceSettings;
+
+const groups: { title: string; items: [keyof DigitalTwinReferenceSettings, string][] }[] = [
+  { title: "Reference labels", items: [["placeLabels", "City & place names"], ["roadLabels", "Road names & route numbers"], ["poiLabels", "Points of interest"], ["waterLabels", "Water names"]] },
+  { title: "Map detail", items: [["roads", "Roads & paths"], ["water", "Water features"], ["buildings", "Building footprints"], ["parks", "Parks & green space"], ["boundaries", "Administrative boundaries"]] },
+];
+
+/** Shared reference controls; surface and camera controls are composed by the workspace. */
+export function DigitalTwinReferenceControls({ value, onValueChange, theme, disabled, error, onRetry }: {
+  value: DigitalTwinReferenceSettings;
+  onValueChange(value: DigitalTwinReferenceSettings): void;
+  theme: SurfaceTheme;
+  disabled?: boolean;
+  error?: boolean;
+  onRetry(): void;
+}) {
+  return <DropdownMenu>
+    <DropdownMenuTrigger asChild>
+      <Button variant="ghost" size="sm" disabled={disabled} className="min-h-11 shrink-0 motion-safe:active:scale-[0.97]" aria-label="Map layers"><Layers3 aria-hidden="true" className="size-4" />Layers</Button>
+    </DropdownMenuTrigger>
+    <DropdownMenuContent align="start" className={`${surfaceThemeClassName(theme)} surface-glass-overlay min-w-[max(16rem,var(--radix-dropdown-menu-trigger-width))] rounded-xl p-1.5 motion-reduce:animate-none`}>
+      {groups.map(({ title, items }, index) => <Fragment key={title}>
+        {index > 0 ? <DropdownMenuSeparator /> : null}
+        <DropdownMenuLabel>{title}</DropdownMenuLabel>
+        {items.map(([key, label]) => <DropdownMenuCheckboxItem key={key} className="min-h-11 rounded-lg" checked={value[key]} onSelect={event => event.preventDefault()} onCheckedChange={checked => onValueChange({ ...value, [key]: checked })}>{label}</DropdownMenuCheckboxItem>)}
+      </Fragment>)}
+      {error ? <><p role="status" className="max-w-72 px-2 py-2 text-sm text-muted-foreground">Some reference tiles could not load.</p><DropdownMenuItem className="min-h-11 rounded-lg" onSelect={onRetry}>Retry reference layers</DropdownMenuItem></> : null}
+    </DropdownMenuContent>
+  </DropdownMenu>;
+}

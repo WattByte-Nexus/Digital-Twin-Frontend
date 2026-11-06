@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodeTerrarium, sampleTerrainElevation } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/terrain/terrain";
+import { decodeTerrarium, sampleTerrainElevation, terrainTileRevision } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/terrain/terrain";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { TwinLocalFrame } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
 import { createImageryTileVertexData } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/imagery/tile-geometry";
@@ -41,6 +41,22 @@ function sampleAt(tiles: Map<string, Float32Array>, x: number, y: number, z: num
   const point = tileCoordinate(x, y, z);
   return sampleTerrainElevation(tiles, point.longitude, point.latitude);
 }
+
+test("elevation arrivals invalidate only nearby imagery, including bilinear borders and date-line neighbors", () => {
+  const tile = (x: number, y: number, z: number) => ({ x, y, z, key: `${z}/${x}/${y}` });
+  const area = tile(12, 12, 5);
+  const versions = [ { tile: tile(6, 6, 4), revision: 1 } ];
+  assert.equal(terrainTileRevision(versions, area), "1");
+  versions.push({ tile: tile(10, 10, 4), revision: 2 });
+  assert.equal(terrainTileRevision(versions, area), "1", "distant arrivals must not rebuild this mesh");
+  versions.push({ tile: tile(5, 6, 4), revision: 3 });
+  assert.equal(terrainTileRevision(versions, area), "1,3", "west border interpolation uses its neighbor");
+  versions.shift();
+  assert.equal(terrainTileRevision(versions, area), "3", "evicting a covering DEM invalidates its mesh");
+  assert.equal(terrainTileRevision([{ tile: tile(15, 6, 4), revision: 4 }], tile(0, 12, 5)), "4");
+  assert.equal(terrainTileRevision([{ tile: tile(0, 6, 4), revision: 5 }], tile(31, 12, 5)), "5");
+  assert.equal(terrainTileRevision([{ tile: tile(0, 0, 0), revision: 6 }], area), "6", "coarse covering terrain remains relevant");
+});
 
 test("terrain sampling is continuous across DEM edges and their four-tile corner", () => {
   const tiles = new Map<string, Float32Array>();

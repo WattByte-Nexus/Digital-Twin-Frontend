@@ -1,14 +1,14 @@
 # Babylon basemaps
 
-The digital twin uses Babylon for its viewport and drapes Mapbox satellite or Streets XYZ raster tiles over streamed elevation. LiDAR, utility assets, independently controlled vector labels and simulation overlays remain separate capabilities.
+The digital twin uses Babylon for its viewport, satellite imagery, terrain, and independently controlled Mapbox Streets v8 reference layers. LiDAR, utility assets, and simulation overlays remain separate capabilities.
 
 ## Configuration
 
 Use the existing public `VITE_MAPBOX_ACCESS_TOKEN` configuration, or the runtime Environment Variables settings in the expert workspace. Runtime changes apply without recreating the Babylon engine. Build environment changes require restarting the dev server or rebuilding the deployment. Do not put secret server tokens in frontend configuration.
 
-The top toolbar’s Surface menu switches between Satellite imagery, Map (Mapbox Streets v12, including rendered roads and labels), and No basemap. It also exposes retry and configuration help when needed. Both styles use the same bounded Babylon tile pipeline; switching preserves the camera and canvas. The Streets source uses the Mapbox Static Tiles API at 256px with zoom levels 0–22. Without a configured token, camera navigation and the reference grid remain available. A missing backend does not block the development viewport. If a region has no bounds, the initial view is the existing Golden-area viewing location; this does not create a region or fabricate Engine data.
+The top toolbar’s Surface menu switches between Satellite imagery, Map (vector-painted streets and labels), and No basemap. It also exposes retry and configuration help when needed. Both styles use the same bounded Babylon tile pipeline; switching preserves the camera and canvas. Street-map content uses Mapbox Streets v8 vector data through zoom 16; closer views crop the parent geometry into overzoomed tiles through zoom 22. Without a configured token, camera navigation and the reference grid remain available. A missing backend does not block the development viewport. If a region has no bounds, the initial view is the existing Golden-area viewing location; this does not create a region or fabricate Engine data.
 
-Mapbox logo and attribution links remain visible in a compact bottom-right strip while a basemap is enabled. Maxar attribution applies only to satellite imagery. Basemap imagery remains the same in light/dark UI themes; the toolbar and its menu follow the active theme.
+Mapbox logo and attribution links remain visible in a compact bottom-right strip while a basemap is enabled. Maxar attribution applies only to satellite imagery. Satellite imagery remains the same in light/dark UI themes; vector map paint and menus follow the active theme.
 
 ## Coordinate model
 
@@ -38,9 +38,15 @@ Unused requests are cancelled. Hidden or parked scenes pause loading. Source cha
 
 Terrain represents ground elevation, not buildings visible in the photograph. Detailed engineering geometry remains a separate data layer.
 
+The 3D view includes a camera-centered daylight sky dome using the previous map's blue sky and pale horizon palette. It uses native vertex colors without downloaded sky textures, stays behind terrain throughout zooming and rebasing, and is hidden in plan view. Its daylight appearance is independent of the UI theme; weather-driven sky changes are not connected yet.
+
 ## Renderer stability checks
 
 Terrain sampling normalizes floating-point coordinates at exact DEM boundaries and uses the loaded adjoining tile when its neighbor is unavailable. Shared edges retain elevation while tiles arrive or leave the cache. Camera distance is clamped before calculating terrain clearance, so trying to zoom past the minimum distance does not change tilt.
+
+Elevation changes invalidate only imagery meshes overlapping the changed DEM coverage, including the pixel border needed for bilinear interpolation and wrapped date-line neighbors. Hidden cached meshes update when they become visible again. Geographic rebasing still reprojects visible meshes together. Tile counters remain available on the canvas for diagnostics; React receives only the loading/error/ready phase needed by the toolbar, avoiding a workspace render for each tile arrival.
+
+Tile selection projects the resident terrain elevation interval into the camera footprint, so raised slopes and lower valleys stay covered at the screen edges. The same conservative bounds apply when refining child tiles. A ground margin of one quarter of the camera radius loads beyond the viewport before short pans expose new ground. Elevation bounds are calculated when DEMs arrive or leave the cache, not by scanning pixels during movement; the 64 selected / 128 resident tile limits remain unchanged.
 
 The renderer regression suite covers geographic alignment, uneven terrain edges, date-line wrapping, detail transitions, camera gestures and limits, delayed tiles, provider failure/retry, and physics pickup/release. The streaming stress test exercises 1,536 loads across twelve mixed-detail views, with six concurrent requests and 128 resident entries, and verifies that each resource is disposed exactly once. The browser navigation test visits 24 pan/zoom/tilt stops across satellite and map styles, counts live WebGL textures and buffers, and verifies that removing the basemap returns allocations to the reference-grid baseline without replacing the canvas. This checks resource lifetime and bounded allocation counts; it does not measure driver memory in bytes or establish a frame-rate target for every device.
 
@@ -52,17 +58,27 @@ Run `node --import tsx --test tests/twin-*.test.ts` for renderer unit checks. Bu
 - `scene/camera.ts`: shared geographic frame and camera.
 - `scene/imagery/tile-geometry.ts`: visible tile selection and raster-aligned mesh geometry.
 - `scene/imagery/tile-streamer.ts`: bounded requests, cache and progressive coverage.
-- `scene/imagery/imagery-layer.ts`: Babylon resource creation and reprojection.
+- `scene/imagery/imagery-layer.ts`: texture loading, streaming, and scene updates.
+- `scene/imagery/imagery-tile.ts`: native mesh ownership and scoped terrain reprojection.
 - `scene/imagery/source.ts`: existing provider configuration.
 - `scene/TwinScene.tsx`: rendering/visibility/source lifecycle.
 - `ui/imagery/TwinImageryControls.tsx`: imagery controls, status and attribution.
 
 The detailed task plan and acceptance criteria are in `agents/babylon-imagery-streaming-plan.md`.
 
-Mapbox Streets raster endpoint: https://docs.mapbox.com/api/maps/static-tiles/
+Mapbox Streets v8 schema: https://docs.mapbox.com/data/tilesets/reference/mapbox-streets-v8/
 
-## Local physics experiment
+## Reference layers
 
-The toolbar’s **Drop objects** action loads Babylon’s Havok WASM engine and drops a native box and sphere at the current viewing location. A hidden 400 m square static mesh collider samples the loaded terrain at the drop location (or the flat ground when terrain is disabled). The visible satellite tiles continue streaming independently of physics; photographed roofs have no collision geometry.
+The toolbar's **Layers** menu groups reference labels and geographic detail in one dropdown, which stays open while toggling multiple categories:
 
-Left-drag either object to pick it up and move it across a camera-facing plane. The held body becomes animated and remains collidable; releasing the mouse restores dynamic gravity. Escape or losing focus also releases it. Empty-space pan, right-drag rotation, and wheel zoom retain their normal behavior. **Drop objects** replays the experiment, while **Clear objects** disposes its meshes, lights, physics bodies, drag behaviors, and physics world. Geographic rebasing clears the local experiment. The experiment loads only on request, so opening the map retains a useful regional view.
+- City/place names, road names and route numbers, points of interest, water names.
+- Roads/paths, water features, building footprints, parks/green space, administrative boundaries.
+
+Settings survive satellite/map switches and workspace navigation. Roads and their lettering toggle independently. The regular map has no baked-in labels, so the same controls work on both surfaces. The physics experiment buttons are no longer exposed in the workspace toolbar; the isolated native physics module remains available in `scene/physics-test.ts`.
+
+`scene/reference/vector-data.ts` decodes MVT with Mapbox's parser, shares parent requests across overzoomed children, and retains at most 64 decoded parent tiles. The reference streamer has its own six-load / 128-resource limits. `scene/reference/paint.ts` paints enabled categories onto 512px textures at 2x resolution; 128 such RGBA textures with mipmaps use approximately 171 MiB before driver, canvas, geometry and decoded-data overhead. Empty satellite reference tiles allocate no mesh or texture. Label collision and complete-name placement happen per tile; labels follow the ground surface, not a separate screen-space billboard layer.
+
+`scene/reference/reference-layer.ts` uses the imagery footprint and terrain sampler. Satellite overlays omit skirts and apply depth bias only to their surface. Loaded data is reused for toggle changes; visible textures repaint in batches of two per frame and hidden textures repaint before returning. Switching to No basemap disposes reference GPU resources and aborts pending requests. Provider failures show a retry action in Layers, independently of satellite loading.
+
+The regression suite verifies all nine categories, independent road/label visibility, overzoom alignment, shared request cancellation, visible label pixels after toggling, stable camera state, and resource cleanup.

@@ -5,6 +5,7 @@ export interface TwinBounds { west: number; south: number; east: number; north: 
 export interface TwinSceneController {
   focusBounds(bounds: TwinBounds): void;
   focusLocation(coordinate: TwinCoordinate): void;
+  resetView(coordinate: TwinCoordinate): void;
   zoomBy(factor: number): void;
   setViewMode(mode: "3d" | "plan"): void;
   resetNorth(): void;
@@ -21,6 +22,11 @@ export interface TwinSceneProps {
   onReady(controller: TwinSceneController | null): void;
   onError(error: Error): void;
   imagerySource?: ImagerySource | null;
+  basemap?: import("./imagery/source").TwinBasemap;
+  referenceSource?: ImagerySource | null;
+  referenceSettings?: import("@geolibre/ui").DigitalTwinReferenceSettings;
+  referenceRetryGeneration?: number;
+  onReferenceStatus?(status: ImageryStatus): void;
   onImageryStatus?(status: ImageryStatus): void;
   imageryRetryGeneration?: number;
   terrainEnabled?: boolean;

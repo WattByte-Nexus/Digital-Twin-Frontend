@@ -6,22 +6,29 @@ import { Camera } from "@babylonjs/core/Cameras/camera";
 import { createTerrain } from "./terrain/terrain";
 import { createTwinCamera } from "./camera";
 import { createReferenceGrid } from "./reference-grid";
+import { createTwinSky } from "./sky";
 import type { TwinSceneProps } from "./types";
 import { createImageryLayer } from "./imagery/imagery-layer";
 import { DEFAULT_TWIN_VIEW_LOCATION } from "./imagery/source";
 import type { ImageryStatus } from "./imagery/types";
+import { DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS } from "@geolibre/ui";
+import { createReferenceLayer } from "./reference/reference-layer";
 
 /** Persistent Babylon viewport. React owns UI; Babylon owns the canvas and camera. */
 export function TwinScene({
   regionId, bounds, theme, viewMode, onReady, onError,
   imagerySource = null, onImageryStatus, imageryRetryGeneration = 0,
+  basemap = "satellite", referenceSource = null, referenceSettings = DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS,
+  referenceRetryGeneration = 0, onReferenceStatus,
   terrainEnabled = false, terrainRetryGeneration = 0, onTerrainStatus,
   physicsTestGeneration = 0, onPhysicsTestStatus,
   className = "",
 }: TwinSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const callbacks = useRef({ onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus });
-  callbacks.current = { onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus };
+  const callbacks = useRef({ onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus });
+  callbacks.current = { onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus };
+  const referenceStyle = useRef({ settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark" });
+  referenceStyle.current = { settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark" };
   const west = bounds?.west;
   const south = bounds?.south;
   const east = bounds?.east;
@@ -32,6 +39,7 @@ export function TwinScene({
     terrain: ReturnType<typeof createTerrain> | null;
     physics: ReturnType<typeof import("./physics-test").createPhysicsTest> | null;
     imagery: ReturnType<typeof createImageryLayer> | null;
+    references: ReturnType<typeof createReferenceLayer> | null;
     navigation: ReturnType<typeof createTwinCamera>;
     grid: ReturnType<typeof createReferenceGrid>;
   } | null>(null);
@@ -84,6 +92,7 @@ export function TwinScene({
           runtimeRef.current.active = visible;
           runtimeRef.current.imagery?.setActive(visible);
           runtimeRef.current.terrain?.setActive(visible);
+          runtimeRef.current.references?.setActive(visible);
         }
         if (visible) {
           currentEngine.resize();
@@ -91,12 +100,14 @@ export function TwinScene({
           currentEngine.runRenderLoop(render);
         }
       }
+      const sky = createTwinSky(scene, navigation.camera);
       const grid = createReferenceGrid(scene, navigation.camera);
       navigation.controller.focusLocation(DEFAULT_TWIN_VIEW_LOCATION);
-      runtimeRef.current = { scene, navigation, grid, imagery: null, physics: null, terrain: null, active: true };
+      runtimeRef.current = { scene, navigation, grid, imagery: null, references: null, physics: null, terrain: null, active: true };
       const imageryObserver = scene.onBeforeRenderObservable.add(() => {
         runtimeRef.current?.terrain?.update();
         runtimeRef.current?.imagery?.update();
+        runtimeRef.current?.references?.update();
       });
       grid.updateTheme(canvas);
       const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -124,6 +135,7 @@ export function TwinScene({
         runtimeRef.current?.physics?.dispose();
         runtimeRef.current?.terrain?.dispose();
         runtimeRef.current?.imagery?.dispose();
+        runtimeRef.current?.references?.dispose();
         currentScene.onBeforeRenderObservable.remove(imageryObserver);
         runtimeRef.current = null;
         observer.disconnect();
@@ -136,6 +148,7 @@ export function TwinScene({
         navigation.camera.detachControl();
         currentEngine.stopRenderLoop(render);
         navigation.dispose();
+        sky.dispose();
         grid.dispose();
       };
       syncActivity();
@@ -214,6 +227,7 @@ export function TwinScene({
       );
       callbacks.current.onImageryStatus?.(status);
     };
+    if (basemap === "map") return;
     if (!imagerySource) {
       publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0 });
       return;
@@ -228,10 +242,37 @@ export function TwinScene({
       if (runtime.imagery === imagery) runtime.imagery = null;
       if (runtimeRef.current === runtime) runtime.grid.setImageryVisible(false);
     };
-  }, [imagerySource, terrainEnabled]);
+  }, [imagerySource, terrainEnabled, basemap]);
 
   useEffect(() => {
-    if (imageryRetryGeneration > 0) runtimeRef.current?.imagery?.retry();
+    const runtime = runtimeRef.current;
+    if (!runtime) return;
+    const publish = (status: ImageryStatus) => {
+      if (canvasRef.current) canvasRef.current.dataset.referenceState = JSON.stringify(status);
+      callbacks.current.onReferenceStatus?.(status);
+      if (basemap === "map") {
+        if (canvasRef.current) canvasRef.current.dataset.imageryState = JSON.stringify(status);
+        callbacks.current.onImageryStatus?.(status);
+        runtime.grid.setImageryVisible(status.phase !== "disabled" && status.phase !== "unsupported" && !(status.phase === "error" && !status.loaded));
+      }
+    };
+    if (!referenceSource || basemap === "none") { publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0 }); return; }
+    const references = createReferenceLayer(runtime.scene, runtime.navigation, referenceSource, referenceStyle.current, publish, runtime.terrain ?? undefined);
+    runtime.references = references;
+    references.setActive(runtime.active);
+    if (runtime.active) references.update();
+    return () => { references.dispose(); if (runtime.references === references) runtime.references = null; };
+  }, [referenceSource, terrainEnabled, basemap]);
+
+  useEffect(() => {
+    runtimeRef.current?.references?.setStyle(referenceStyle.current);
+    if (canvasRef.current) canvasRef.current.dataset.referenceSettings = JSON.stringify(referenceSettings);
+  }, [referenceSettings, theme]);
+
+  useEffect(() => { if (referenceRetryGeneration > 0) runtimeRef.current?.references?.retry(); }, [referenceRetryGeneration]);
+
+  useEffect(() => {
+    if (imageryRetryGeneration > 0) { runtimeRef.current?.imagery?.retry(); runtimeRef.current?.references?.retry(); }
   }, [imageryRetryGeneration]);
 
   useEffect(() => { runtimeRef.current?.navigation.controller.setViewMode(viewMode); }, [viewMode]);
@@ -295,7 +336,7 @@ export function TwinScene({
     ref={canvasRef}
     data-testid="twin-scene"
     tabIndex={0}
-    aria-label="Digital twin scene. Drag a test object to pick it up; release to drop it. Drag empty space to pan; right-drag or Ctrl-drag to rotate and tilt; scroll or double-click to zoom. Arrow keys pan, Shift and arrows orbit, plus and minus zoom, N resets north."
+    aria-label="Digital twin scene. Drag empty space to pan; right-drag or Ctrl-drag to rotate and tilt; scroll or double-click to zoom. Arrow keys pan, Shift and arrows orbit, plus and minus zoom, N resets north."
     className={`block h-full w-full touch-none bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${theme === "dark" ? "dark" : "theme-light"} ${className}`}
   />;
 }

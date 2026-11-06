@@ -2,6 +2,7 @@ import { pointToTileFraction, tileToBBOX } from "@mapbox/tilebelt";
 import type { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
 import { Camera } from "@babylonjs/core/Cameras/camera";
 import { Frustum } from "@babylonjs/core/Maths/math.frustum";
+import type { Plane } from "@babylonjs/core/Maths/math.plane";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import type { TwinLocalFrame } from "../camera";
@@ -16,13 +17,12 @@ const wrapLongitude = (longitude: number) => ((longitude + 180) % 360 + 360) % 3
 /** Clip a finite ground patch against the real camera frustum. The horizon is
  * deliberately bounded: this regional flat map is not a globe projection.
  */
-function groundFootprint(camera: ArcRotateCamera): Vector3[] {
+function groundFootprint(camera: ArcRotateCamera, planes: Plane[]): Vector3[] {
   const extent = Math.min(camera.radius * 8, EARTH_CIRCUMFERENCE / 5);
   const { x, y, z } = camera.target;
   let polygon = [new Vector3(x - extent, y, z - extent), new Vector3(x + extent, y, z - extent),
     new Vector3(x + extent, y, z + extent), new Vector3(x - extent, y, z + extent)];
-  const transform = camera.getViewMatrix().multiply(camera.getProjectionMatrix());
-  for (const plane of Frustum.GetPlanes(transform)) {
+  for (const plane of planes) {
     const clipped: Vector3[] = [];
     for (let i = 0; i < polygon.length; i++) {
       const start = polygon[i];
@@ -39,13 +39,25 @@ function groundFootprint(camera: ArcRotateCamera): Vector3[] {
   return polygon;
 }
 
-export function selectImageryTiles(camera: ArcRotateCamera, frame: TwinLocalFrame, source: ImagerySource): ImageryTile[] {
+export function selectImageryTiles(camera: ArcRotateCamera, frame: TwinLocalFrame, source: ImagerySource, elevationRange?: readonly [number, number]): ImageryTile[] {
   if (![camera.radius, camera.target.x, camera.target.z, source.tileSize, source.minZoom, source.maxZoom].every(Number.isFinite)
     || camera.radius <= 0 || source.tileSize <= 0 || source.minZoom < 0 || source.maxZoom > 24
     || !Number.isInteger(source.minZoom) || !Number.isInteger(source.maxZoom) || source.minZoom > source.maxZoom) return [];
   const center = frame.toCoordinate(camera.target);
   if (Math.abs(center.latitude) > MERCATOR_LATITUDE_LIMIT) return [];
-  const footprint = groundFootprint(camera);
+  // Project the entire elevation interval into the selection plane. Culling at
+  // target height alone discards visible slopes and exposes the outer skirts.
+  // Use the same conservative planes for the footprint AND child refinement.
+  const planes = Frustum.GetPlanes(camera.getViewMatrix().multiply(camera.getProjectionMatrix()));
+  const originHeight = frame.origin.elevation ?? 0;
+  const low = Math.min(camera.target.y, elevationRange ? elevationRange[0] - originHeight : camera.target.y);
+  const high = Math.max(camera.target.y, elevationRange ? elevationRange[1] - originHeight : camera.target.y);
+  const margin = camera.radius * 0.25;
+  for (const plane of planes) {
+    plane.d += Math.max(plane.normal.y * (low - camera.target.y), plane.normal.y * (high - camera.target.y))
+      + margin * Math.hypot(plane.normal.x, plane.normal.z);
+  }
+  const footprint = groundFootprint(camera, planes);
   if (!footprint.length) return [];
 
   let west = center.longitude;
@@ -105,7 +117,6 @@ export function selectImageryTiles(camera: ArcRotateCamera, frame: TwinLocalFram
   const selected = candidates.sort((a, b) => a.distance - b.distance || a.key.localeCompare(b.key)).slice(0, MAX_TILES)
     .map(({ x, y, z, key }) => ({ x, y, z, key }));
   if (camera.mode === Camera.ORTHOGRAPHIC_CAMERA) return selected;
-  const planes = Frustum.GetPlanes(camera.getViewMatrix().multiply(camera.getProjectionMatrix()));
   function tilePoints(tile: ImageryTile) {
     const [w, s, e, n] = tileToBBOX([tile.x, tile.y, tile.z]);
     return [[w, s], [e, s], [e, n], [w, n]].map(([longitude, latitude]) => {
@@ -150,7 +161,7 @@ export function selectImageryTiles(camera: ArcRotateCamera, frame: TwinLocalFram
 /** Raster rows are sampled uniformly in Mercator space, not latitude. North is
  * v=1, matching Babylon textures with invertY=true and its ground-mesh winding.
  */
-export function createImageryTileVertexData(tile: ImageryTile, frame: TwinLocalFrame, elevation?: (longitude: number, latitude: number) => number | undefined): VertexData {
+export function createImageryTileVertexData(tile: ImageryTile, frame: TwinLocalFrame, elevation?: (longitude: number, latitude: number) => number | undefined, skirts = true): VertexData {
   const { x, y, z } = tile;
   const count = 2 ** z;
   if (![x, y, z].every(Number.isInteger) || z < 0 || z > 24 || x < 0 || y < 0 || x >= count || y >= count) {
@@ -199,7 +210,7 @@ export function createImageryTileVertexData(tile: ImageryTile, frame: TwinLocalF
     triangle(a + stride + 1, a + 1, a);
     triangle(a + stride, a + stride + 1, a);
   }
-  if (elevation) {
+  if (elevation && skirts) {
     // Vertical skirts seal T-junctions between different levels of terrain detail.
     const boundary: number[] = [];
     for (let column = 0; column < subdivisions; column++) boundary.push(column);

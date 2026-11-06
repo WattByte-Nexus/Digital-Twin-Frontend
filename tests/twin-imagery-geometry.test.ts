@@ -129,6 +129,38 @@ test("selection respects resize, zoom, source bounds and a hard tile-count cap n
   } finally { f.cleanup(); }
 });
 
+test("selection covers elevated and depressed terrain with a margin beyond the viewport", () => {
+  const f = fixture();
+  try {
+    // A nonzero origin also checks that elevations are converted into the local frame.
+    f.controller.focusLocation({ longitude: -105.2211, latitude: 39.7555, elevation: 1700 });
+    for (const bearing of [-Math.PI / 2, -0.8, 0.4]) for (const pitch of [Math.PI / 3, Math.PI / 2 - 0.2]) {
+      f.camera.alpha = bearing;
+      f.camera.beta = pitch;
+      f.scene.render();
+      const tiles = selectImageryTiles(f.camera, f.getFrame(), source, [1300, 1900]);
+      assert.ok(tiles.length > 0 && tiles.length <= 64);
+      for (const elevation of [1300, 1700, 1900]) {
+        const groundY = elevation - (f.getFrame().origin.elevation ?? 0);
+        for (const screenX of [-16, 8, 400, 792, 816]) for (const screenY of [150, 300, 450, 594, 612]) {
+          const near = Vector3.Unproject(new Vector3(screenX, screenY, 0), 800, 600, Matrix.Identity(), f.camera.getViewMatrix(), f.camera.getProjectionMatrix());
+          const far = Vector3.Unproject(new Vector3(screenX, screenY, 1), 800, 600, Matrix.Identity(), f.camera.getViewMatrix(), f.camera.getProjectionMatrix());
+          const direction = far.subtract(near);
+          const distance = (groundY - near.y) / direction.y;
+          if (distance < 0) continue; // Sky rays do not intersect this surface in front of the camera.
+          const world = near.add(direction.scale(distance));
+          if (Math.max(Math.abs(world.x - f.camera.target.x), Math.abs(world.z - f.camera.target.z)) > f.camera.radius * 7) continue;
+          const coordinate = f.getFrame().toCoordinate(world);
+          assert.ok(tiles.some(tile => {
+            const [x, y] = pointToTile(coordinate.longitude, coordinate.latitude, tile.z);
+            return tile.x === x && tile.y === y;
+          }), `Missing terrain at ${screenX},${screenY}, elevation ${elevation}, bearing ${bearing}, pitch ${pitch}`);
+        }
+      }
+    }
+  } finally { f.cleanup(); }
+});
+
 test("date-line selection wraps locally and rebase preserves geographic identity", () => {
   const f = fixture();
   try {

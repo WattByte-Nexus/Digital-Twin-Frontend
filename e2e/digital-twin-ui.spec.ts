@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "./test";
 import fixtures from "../tests/fixtures/digital-twin-engine.api-fixtures.json";
 import { pointToTileFraction } from "@mapbox/tilebelt";
+import referenceFixture from "../tests/fixtures/twin-reference-tile.json";
 
 /** These response examples are exported from the Engine's current Pydantic models. */
 async function installNativeEngine(page: Page, options: { denyAccess?: boolean; failFirstRun?: boolean } = {}) {
@@ -8,6 +9,7 @@ async function installNativeEngine(page: Page, options: { denyAccess?: boolean; 
   const dem = await imageryTile(page, "rgb(128, 0, 0)");
   await page.route("https://s3.amazonaws.com/elevation-tiles-prod/**", route => route.fulfill({ status: 200, contentType: "image/png", body: dem }));
   await page.route("https://api.mapbox.com/**", route => route.fulfill({ status: 401, body: "Test provider unavailable" }));
+  await page.route("https://api.mapbox.com/v4/mapbox.mapbox-streets-v8/**", route => route.fulfill({ contentType: "application/x-protobuf", body: Buffer.alloc(0) }));
   const scenarios: typeof fixtures.scenario[] = [];
   const runRequests: { body: unknown; key: string | undefined }[] = [];
   const cancelledRun = { ...fixtures.run_cancelled, run_id: fixtures.run_started.run_id };
@@ -266,12 +268,11 @@ test("imagery configuration and provider failures recover without replacing the 
 test("Surface toolbar switches satellite and map without moving or replacing the camera", async ({ page }) => {
   await installNativeEngine(page);
   const satellite = await imageryTile(page, "#ff0000");
-  const streets = await imageryTile(page, "#0000ff");
   let mapRequests = 0;
   await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ contentType: "image/png", body: satellite }));
-  await page.route("https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/**", route => {
+  await page.route("https://api.mapbox.com/v4/mapbox.mapbox-streets-v8/**", route => {
     mapRequests++;
-    return route.fulfill({ contentType: "image/png", body: streets });
+    return route.fulfill({ contentType: "image/png", body: Buffer.alloc(0) });
   });
   await page.goto(`/regions/${fixtures.region.region_id}/live`);
   await setImageryToken(page, "imagery-test");
@@ -302,8 +303,9 @@ test("Surface toolbar switches satellite and map without moving or replacing the
     }));
     return [...sample];
   });
-  expect(pixel[2]).toBeGreaterThan(220);
-  expect(pixel[0]).toBeLessThan(30);
+  expect(pixel[0]).toBeGreaterThan(220);
+  expect(pixel[1]).toBeGreaterThan(220);
+  expect(pixel[2]).toBeGreaterThan(210);
   await page.setViewportSize({ width: 900, height: 700 });
   await page.getByRole("button", { name: "Switch to dark mode", exact: true }).click();
   await surface.click();
@@ -312,6 +314,98 @@ test("Surface toolbar switches satellite and map without moving or replacing the
   await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
   await expect(page.getByRole("link", { name: "© Maxar", exact: true })).toBeVisible();
   await expect(canvas).toHaveAttribute("data-basemap-identity", "original");
+});
+
+test("reference labels and details toggle independently without fetching or resetting the camera", async ({ page }) => {
+  await installNativeEngine(page);
+  let requests = 0;
+  await page.route("https://api.mapbox.com/v4/mapbox.mapbox-streets-v8/**", route => {
+    requests++;
+    return route.fulfill({ contentType: "application/x-protobuf", body: Buffer.from(referenceFixture) });
+  });
+  const raster = await imageryTile(page, "#706c58");
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ contentType: "image/png", body: raster }));
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  await setImageryToken(page, "imagery-test");
+  await page.getByRole("button", { name: "Plan view", exact: true }).click();
+  const canvas = page.getByTestId("twin-scene");
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-reference-state") ?? "{}").phase).toBe("ready");
+  const camera = await canvas.getAttribute("data-camera-state");
+  const requestCount = requests;
+  await expect(page.getByRole("button", { name: "Drop objects", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Map labels", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Map detail", exact: true })).toHaveCount(0);
+  const controls = [
+    ["Labels", "placeLabels", "City & place names"], ["Labels", "roadLabels", "Road names & route numbers"],
+    ["Labels", "poiLabels", "Points of interest"], ["Labels", "waterLabels", "Water names"],
+    ["Detail", "roads", "Roads & paths"], ["Detail", "water", "Water features"],
+    ["Detail", "buildings", "Building footprints"], ["Detail", "parks", "Parks & green space"],
+    ["Detail", "boundaries", "Administrative boundaries"],
+  ];
+  const toggle = async (_menu: string, label: string) => {
+    await page.getByRole("button", { name: "Map layers", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: label, exact: true }).click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await page.keyboard.press("Escape");
+  };
+  for (const [menu, key, label] of controls) {
+    const before = JSON.parse(await canvas.getAttribute("data-reference-settings") ?? "{}");
+    await toggle(menu, label);
+    await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-reference-settings") ?? "{}")).toEqual({ ...before, [key]: !before[key] });
+    await toggle(menu, label);
+  }
+  // Remove every category and then turn road lettering on without its road strokes.
+  for (const [menu, key, label] of controls) if (JSON.parse(await canvas.getAttribute("data-reference-settings") ?? "{}")[key]) await toggle(menu, label);
+  const sample = () => canvas.evaluate(async element => {
+    // Let the bounded texture repaint queue finish before sampling the actual GPU output.
+    for (let i = 0; i < 70; i++) await new Promise(requestAnimationFrame);
+    const target = element as HTMLCanvasElement;
+    const gl = target.getContext("webgl2")!;
+    return new Promise<number>(resolve => requestAnimationFrame(() => {
+      const pixels = new Uint8Array(128 * 128 * 4);
+      gl.readPixels(Math.floor(target.width / 2) - 64, Math.floor(target.height / 2) - 64, 128, 128, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      let bright = 0;
+      for (let i = 0; i < pixels.length; i += 4) if (pixels[i] > 180 && pixels[i + 1] > 180 && pixels[i + 2] > 180) bright++;
+      resolve(bright);
+    }));
+  });
+  const off = await sample();
+  await toggle("Labels", "Road names & route numbers");
+  expect(await sample()).toBeGreaterThan(off);
+  await expect(canvas).toHaveAttribute("data-camera-state", camera!);
+  expect(requests).toBe(requestCount);
+  await page.getByRole("button", { name: "Map surface" }).click();
+  await page.getByRole("menuitemradio", { name: "Map", exact: true }).click();
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-reference-state") ?? "{}").phase).toBe("ready");
+  await page.getByRole("button", { name: "Map layers", exact: true }).click();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Road names & route numbers" })).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("menuitemcheckbox", { name: "City & place names" })).toHaveAttribute("aria-checked", "false");
+});
+
+test("map reset works without region bounds and preserves plan view", async ({ page }) => {
+  await installNativeEngine(page);
+  await page.route(/\/api\/v1\/regions(?:\?|$)/, route => route.fulfill({ json: { items: [], next_cursor: null } }));
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  const canvas = page.getByTestId("twin-scene");
+  const reset = page.getByRole("button", { name: "Reset map view", exact: true });
+  await expect(reset).toBeEnabled();
+  const state = () => canvas.evaluate(element => JSON.parse(element.dataset.cameraState!));
+  await reset.click();
+  await expect.poll(async () => (await state()).radius).toBe(1000);
+  const initial = await state();
+  expect(initial.target.longitude).toBeCloseTo(-105.2211);
+  expect(initial.target.latitude).toBeCloseTo(39.7555);
+  expect(initial.bearing).toBeCloseTo(-Math.PI / 2);
+  for (const mode of ["3d", "plan"]) {
+    if (mode === "plan") await page.getByRole("button", { name: "Plan view", exact: true }).click();
+    await canvas.focus();
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Shift+ArrowRight");
+    await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+    await expect.poll(async () => (await state()).radius).toBeLessThan(1000);
+    await reset.click();
+    await expect.poll(state).toEqual({ ...initial, mode });
+  }
 });
 
 test("Babylon viewport restores map gestures without loading domain assets", async ({ page }) => {
@@ -467,52 +561,6 @@ test("native navigation asks before discarding unsaved setup", async ({ page }) 
 });
 
 
-test("native physics objects collide, can be picked up, and fall when released", async ({ page }) => {
-  await installNativeEngine(page);
-  const errors: string[] = [];
-  page.on("pageerror", error => errors.push(error.message));
-  const png = await imageryTile(page, "#506050");
-  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ status: 200, contentType: "image/png", body: png }));
-  await page.goto(`/regions/${fixtures.region.region_id}/live`);
-  const canvas = page.getByTestId("twin-scene");
-  await setImageryToken(page, "imagery-test");
-  await page.getByRole("button", { name: "Drop objects", exact: true }).click();
-  const state = async () => JSON.parse(await canvas.getAttribute("data-physics-state") ?? "{}");
-  await expect.poll(async () => (await state()).phase).toBe("running");
-  await expect.poll(async () => (await state()).objectCollision).toBe(true);
-  await expect.poll(async () => (await state()).groundContacts?.sort(), { timeout: 30_000 }).toEqual(["box", "sphere"]);
-  await expect.poll(async () => (await state()).box.y).toBeLessThan(3.2);
-  const rectangle = (await canvas.boundingBox())!;
-  const originalCamera = JSON.parse(await canvas.getAttribute("data-camera-state") ?? "{}");
-  for (const name of ["box", "sphere"] as const) {
-    const before = (await state())[name];
-    const x = rectangle.x + before.screen.x;
-    const y = rectangle.y + before.screen.y;
-    await page.mouse.move(x, y);
-    await page.mouse.down();
-    await expect.poll(async () => (await state()).dragging).toBe(name);
-    await page.mouse.move(x + (name === "box" ? -80 : 60), y - 90, { steps: 12 });
-    await expect.poll(async () => (await state())[name].y).toBeGreaterThan(before.y + 4);
-    const heldHeight = (await state())[name].y;
-    // A second render confirms gravity does not pull a held body away from the cursor.
-    await canvas.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    expect((await state())[name].y).toBeCloseTo(heldHeight, 1);
-    expect(JSON.parse(await canvas.getAttribute("data-camera-state") ?? "{}")).toEqual(originalCamera);
-    await page.mouse.up();
-    await expect.poll(async () => (await state()).dragging).toBeNull();
-    await expect.poll(async () => (await state())[name].y).toBeLessThan(heldHeight - 3);
-    expect((await state())[name].y).toBeGreaterThan(0);
-  }
-  await canvas.evaluate(element => element.setAttribute("data-physics-test-identity", "original"));
-  await page.getByRole("button", { name: "Drop objects", exact: true }).click();
-  await expect.poll(async () => (await state()).box?.y ?? 0).toBeGreaterThan(4);
-  await page.getByRole("button", { name: "Clear objects", exact: true }).click();
-  await expect.poll(async () => (await state()).phase).toBe("idle");
-  await expect(canvas).toHaveAttribute("data-physics-test-identity", "original");
-  expect(errors).toEqual([]);
-});
-
-
 test("terrain decodes elevation, follows the camera, and toggles without replacing the viewport", async ({ page }) => {
   await installNativeEngine(page);
   // Terrarium 134*256 + 194 - 32768 = 1730 m.
@@ -523,7 +571,7 @@ test("terrain decodes elevation, follows the camera, and toggles without replaci
     terrainRequests++;
     return route.fulfill({ status: 200, contentType: "image/png", body: dem });
   });
-  await page.route("https://api.mapbox.com/**", route => route.fulfill({ status: 200, contentType: "image/png", body: imagery }));
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ status: 200, contentType: "image/png", body: imagery }));
   await page.goto(`/regions/${fixtures.region.region_id}/live`);
   await setImageryToken(page, "imagery-test");
   const canvas = page.getByTestId("twin-scene");
@@ -545,10 +593,6 @@ test("terrain decodes elevation, follows the camera, and toggles without replaci
   await expect.poll(async () => (await terrain()).phase).toBe("ready");
   await expect.poll(async () => (await camera()).target.elevation).toBe(1730);
   await expect(canvas).toHaveAttribute("data-terrain-test-identity", "original");
-  // Physics must be anchored to the elevated surface after rebasing, too.
-  await page.getByRole("button", { name: "Drop objects", exact: true }).click();
-  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-physics-state") ?? "{}").groundContacts?.sort(), { timeout: 30_000 }).toEqual(["box", "sphere"]);
-  await expect.poll(async () => (await camera()).target.elevation).toBe(1730);
 });
 
 test("terrain failures remain bounded and retry without replacing satellite imagery", async ({ page }) => {
@@ -561,7 +605,7 @@ test("terrain failures remain bounded and retry without replacing satellite imag
     requests++;
     return route.fulfill(fail ? { status: 503 } : { status: 200, contentType: "image/png", body: dem });
   });
-  await page.route("https://api.mapbox.com/**", route => route.fulfill({ status: 200, contentType: "image/png", body: imagery }));
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ status: 200, contentType: "image/png", body: imagery }));
   await page.goto(`/regions/${fixtures.region.region_id}/live`);
   await setImageryToken(page, "imagery-test");
   const canvas = page.getByTestId("twin-scene");
@@ -577,6 +621,64 @@ test("terrain failures remain bounded and retry without replacing satellite imag
 });
 
 
+test("uneven terrain covers the foreground while tilted and rotated", async ({ page }) => {
+  await installNativeEngine(page);
+  const centerY = pointToTileFraction(-105.2211, 39.7555, 0)[1];
+  await page.route("https://s3.amazonaws.com/elevation-tiles-prod/**", async route => {
+    const match = new URL(route.request().url()).pathname.match(/\/(\d+)\/(\d+)\/(\d+)\.png$/)!;
+    const encoded = await page.evaluate(({ z, y, centerY }) => {
+      const tile = document.createElement("canvas");
+      tile.width = tile.height = 256;
+      const context = tile.getContext("2d")!;
+      const pixels = context.createImageData(256, 256);
+      for (let row = 0; row < 256; row++) {
+        const north = (centerY - (y + (row + 0.5) / 256) / 2 ** z) * 40_075_016.686 * Math.cos(39.7555 * Math.PI / 180);
+        // A continuous valley: camera target on its floor, foreground slopes
+        // hundreds of metres above it and outside the old flat-plane footprint.
+        const height = Math.round(1500 + 400 * (1 - Math.exp(-north * north / 180_000))) + 32768;
+        for (let column = 0; column < 256; column++) {
+          const index = (row * 256 + column) * 4;
+          pixels.data[index] = Math.floor(height / 256);
+          pixels.data[index + 1] = height % 256;
+          pixels.data[index + 3] = 255;
+        }
+      }
+      context.putImageData(pixels, 0, 0);
+      return tile.toDataURL("image/png").split(",")[1];
+    }, { z: Number(match[1]), y: Number(match[3]), centerY });
+    await route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from(encoded, "base64") });
+  });
+  const green = await imageryTile(page, "#00ff00");
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ status: 200, contentType: "image/png", body: green }));
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  await setImageryToken(page, "imagery-test");
+  const canvas = page.getByTestId("twin-scene");
+  for (const movement of ["Shift+ArrowDown", "Shift+ArrowRight", "ArrowUp"]) {
+    await canvas.press(movement);
+    await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-terrain-state") ?? "{}").phase).toBe("ready");
+    await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+    const screenshot = await canvas.screenshot();
+    const uncovered = await page.evaluate(async encoded => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${encoded}`;
+      await image.decode();
+      const buffer = document.createElement("canvas");
+      buffer.width = image.width; buffer.height = image.height;
+      const context = buffer.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      const { data } = context.getImageData(0, 0, image.width, image.height);
+      let uncovered = 0;
+      // Bottom-left ground stays clear of the bottom-right status/attribution overlays.
+      for (let y = image.height - 100; y < image.height - 10; y += 5) for (let x = 30; x < image.width / 2 - 40; x += 5) {
+        const i = (y * image.width + x) * 4;
+        if (data[i + 1] < 200 || data[i] > 80 || data[i + 2] > 80) uncovered++;
+      }
+      return uncovered;
+    }, screenshot.toString("base64"));
+    expect(uncovered, `visible foreground missing after ${movement}`).toBe(0);
+  }
+});
+
 test("terrain tile skirts stay hidden beneath flat ground at close tilted views", async ({ page }) => {
   await installNativeEngine(page);
   const encoded = await page.evaluate(() => {
@@ -591,7 +693,7 @@ test("terrain tile skirts stay hidden beneath flat ground at close tilted views"
     context.fillRect(2, 2, 252, 252);
     return tile.toDataURL("image/png").split(",")[1];
   });
-  await page.route("https://api.mapbox.com/**", route => route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from(encoded, "base64") }));
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ status: 200, contentType: "image/png", body: Buffer.from(encoded, "base64") }));
   await page.goto(`/regions/${fixtures.region.region_id}/live`);
   await setImageryToken(page, "imagery-test");
   const canvas = page.getByTestId("twin-scene");
@@ -669,7 +771,7 @@ test("repeated map navigation and surface changes release GPU resources", async 
   });
   await installNativeEngine(page);
   const png = await imageryTile(page, "#607050");
-  await page.route("https://api.mapbox.com/**", route => route.fulfill({ contentType: "image/png", body: png }));
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ contentType: "image/png", body: png }));
   const errors: string[] = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(`/regions/${fixtures.region.region_id}/live`);
@@ -680,8 +782,8 @@ test("repeated map navigation and surface changes release GPU resources", async 
     // Keyboard changes are consumed by the next render before tile selection.
     await canvas.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     await expect.poll(() => canvas.evaluate(element =>
-      ["data-terrain-state", "data-imagery-state"].map(attribute => JSON.parse(element.getAttribute(attribute) ?? "{}").phase),
-    )).toEqual(["ready", "ready"]);
+      ["data-terrain-state", "data-imagery-state", "data-reference-state"].map(attribute => JSON.parse(element.getAttribute(attribute) ?? "{}").phase),
+    )).toEqual(["ready", "ready", "ready"]);
   };
   const surface = async (name: string) => {
     await page.getByRole("button", { name: "Map surface" }).click();
@@ -703,16 +805,16 @@ test("repeated map navigation and surface changes release GPU resources", async 
       await page.keyboard.press(stop % 2 ? "-" : "+");
       await page.keyboard.press(stop % 2 ? "Shift+ArrowUp" : "Shift+ArrowDown");
       await ready();
-      for (const attribute of ["data-imagery-state", "data-terrain-state"]) {
+      for (const attribute of ["data-imagery-state", "data-terrain-state", "data-reference-state"]) {
         const status = JSON.parse(await canvas.getAttribute(attribute) ?? "{}");
         expect(status.failed).toBe(0);
         expect(status.loaded).toBeLessThanOrEqual(128);
         expect(status.pending).toBe(0);
       }
       const live = await resources();
-      expect(live.textures).toBeLessThanOrEqual(baseline.textures + 128);
+      expect(live.textures).toBeLessThanOrEqual(baseline.textures + 2 * 128);
       // Positions, normals, UVs, indices, and a possible per-mesh uniform buffer.
-      expect(live.buffers).toBeLessThanOrEqual(baseline.buffers + 128 * 5);
+      expect(live.buffers).toBeLessThanOrEqual(baseline.buffers + 2 * 128 * 5);
     }
     await surface("No basemap");
     await expect.poll(resources).toEqual(baseline);

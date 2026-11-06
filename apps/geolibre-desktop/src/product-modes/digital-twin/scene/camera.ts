@@ -7,6 +7,8 @@ import type { TwinBounds, TwinCoordinate, TwinSceneController } from "./types";
 const EARTH_RADIUS = 6_378_137;
 const RAD = Math.PI / 180;
 const NORTH = -Math.PI / 2;
+const DEFAULT_RADIUS = 1_000;
+const DEFAULT_BETA = Math.PI / 3;
 const MIN_RADIUS = 10;
 const MAX_RADIUS = 20_000_000;
 const FRAME_REBASE_DISTANCE = 100_000;
@@ -69,7 +71,7 @@ export class TwinLocalFrame {
 }
 
 export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneController, "resize" | "setActive">) {
-  const camera = new ArcRotateCamera("twin-camera", NORTH, Math.PI / 3, 1_000, Vector3.Zero(), scene);
+  const camera = new ArcRotateCamera("twin-camera", NORTH, DEFAULT_BETA, DEFAULT_RADIUS, Vector3.Zero(), scene);
   camera.lowerRadiusLimit = MIN_RADIUS;
   camera.upperRadiusLimit = MAX_RADIUS;
   camera.lowerBetaLimit = 0.01;
@@ -144,6 +146,14 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
 
   const observer = scene.onBeforeRenderObservable.add(updateProjection);
   const controller: TwinSceneController = {
+    resetView(coordinate) {
+      validateCoordinate(coordinate);
+      camera.alpha = NORTH;
+      orbitBeta = DEFAULT_BETA;
+      camera.beta = mode === "plan" ? 0.01 : DEFAULT_BETA;
+      camera.radius = DEFAULT_RADIUS;
+      controller.focusLocation(coordinate);
+    },
     focusLocation(coordinate) {
       validateCoordinate(coordinate);
       stopMotion();
