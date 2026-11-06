@@ -1,8 +1,11 @@
 import { expect, test, type Page } from "./test";
 import fixtures from "../tests/fixtures/digital-twin-engine.api-fixtures.json";
+import { pointToTileFraction } from "@mapbox/tilebelt";
 
 /** These response examples are exported from the Engine's current Pydantic models. */
 async function installNativeEngine(page: Page, options: { denyAccess?: boolean; failFirstRun?: boolean } = {}) {
+  // Native workflow tests never depend on external imagery credentials/services.
+  await page.route("https://api.mapbox.com/**", route => route.fulfill({ status: 401, body: "Test provider unavailable" }));
   const scenarios: typeof fixtures.scenario[] = [];
   const runRequests: { body: unknown; key: string | undefined }[] = [];
   const cancelledRun = { ...fixtures.run_cancelled, run_id: fixtures.run_started.run_id };
@@ -58,13 +61,139 @@ async function openScenarios(page: Page) {
   await expect(page.locator(".dt-demo")).toHaveCount(0);
 }
 
-test("Babylon viewport navigates without loading assets or geographic layers", async ({ page }) => {
+async function setImageryToken(page: Page, token: string) {
+  await page.evaluate(value => {
+    const runtime = { ...Reflect.get(window, "__GEOLIBRE_RUNTIME_ENV__"), VITE_MAPBOX_ACCESS_TOKEN: value, MAPBOX_ACCESS_TOKEN: value };
+    Reflect.set(window, "__GEOLIBRE_RUNTIME_ENV__", runtime);
+    window.dispatchEvent(new CustomEvent("geolibre:runtime-env-change", { detail: runtime }));
+  }, token);
+}
+
+async function quadrantTile(page: Page): Promise<Buffer> {
+  const encoded = await page.evaluate(() => {
+    const tile = document.createElement("canvas");
+    tile.width = tile.height = 256;
+    const context = tile.getContext("2d")!;
+    for (const [x, y, color] of [[0, 0, "#ff0000"], [128, 0, "#00ff00"], [0, 128, "#0000ff"], [128, 128, "#ffff00"]] as const) {
+      context.fillStyle = color;
+      context.fillRect(x, y, 128, 128);
+    }
+    return tile.toDataURL("image/png").split(",")[1];
+  });
+  return Buffer.from(encoded, "base64");
+}
+
+test("satellite tiles align with geography and stream through camera changes", async ({ page }) => {
+  await installNativeEngine(page);
+  const png = await quadrantTile(page);
+  const requests: { x: number; y: number; z: number }[] = [];
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", async route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get("access_token") !== "imagery-test") {
+      await route.fulfill({ status: 401 });
+      return;
+    }
+    const match = url.pathname.match(/\/(\d+)\/(\d+)\/(\d+)\.jpg90$/)!;
+    requests.push({ z: Number(match[1]), x: Number(match[2]), y: Number(match[3]) });
+    await route.fulfill({ status: 200, contentType: "image/png", body: png });
+  });
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  const canvas = page.getByTestId("twin-scene");
+  await expect(page.getByRole("button", { name: "Plan view", exact: true })).toBeEnabled();
+  await page.getByRole("button", { name: "Plan view", exact: true }).click();
+  await page.getByRole("button", { name: "Reset north", exact: true }).click();
+  await setImageryToken(page, "imagery-test");
+  const imagery = async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}");
+  await expect.poll(async () => (await imagery()).phase).toBe("ready");
+  await expect.poll(async () => (await imagery()).pending).toBe(0);
+  expect(requests.length).toBeGreaterThan(0);
+  expect((await imagery()).loaded).toBeLessThanOrEqual(128);
+  await expect(page.getByRole("link", { name: /mapbox/i }).first()).toBeVisible();
+
+  // The target is at the screen center in north-up plan view. The four-color
+  // XYZ fixture catches flipped latitude/UV axes and misplaced geographic tiles.
+  const camera = JSON.parse(await canvas.getAttribute("data-camera-state") ?? "{}");
+  const zoom = Math.max(...requests.map(tile => tile.z));
+  const [fractionX, fractionY] = pointToTileFraction(camera.target.longitude, camera.target.latitude, zoom);
+  const east = fractionX % 1 >= 0.5;
+  const south = fractionY % 1 >= 0.5;
+  const expected = south ? east ? [255, 255, 0] : [0, 0, 255] : east ? [0, 255, 0] : [255, 0, 0];
+  const screenshot = await canvas.screenshot();
+  const pixel = await page.evaluate(async encoded => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${encoded}`;
+    await image.decode();
+    const sample = document.createElement("canvas");
+    sample.width = image.width; sample.height = image.height;
+    const context = sample.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    return [...context.getImageData(Math.floor(image.width / 2), Math.floor(image.height / 2), 1, 1).data].slice(0, 3);
+  }, screenshot.toString("base64"));
+  expected.forEach((value, index) => expect(Math.abs(pixel[index] - value)).toBeLessThan(35));
+  await page.screenshot({ path: "/tmp/babylon-imagery-plan.png", animations: "disabled" });
+
+  const beforeZoom = requests.length;
+  for (let step = 0; step < 4; step++) await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await expect.poll(() => requests.length).toBeGreaterThan(beforeZoom);
+  await expect.poll(async () => (await imagery()).phase).toBe("ready");
+  await canvas.focus();
+  await page.keyboard.press("ArrowRight");
+  await page.getByRole("button", { name: "3D view", exact: true }).click();
+  await page.setViewportSize({ width: 900, height: 700 });
+  await expect.poll(async () => (await imagery()).phase).toBe("ready");
+  await page.getByRole("button", { name: "Switch to dark mode", exact: true }).click();
+  await page.screenshot({ path: "/tmp/babylon-imagery-dark.png", animations: "disabled" });
+  await canvas.evaluate(element => { element.dataset.streamingIdentity = "original"; });
+  await page.getByRole("button", { name: "Scenarios: Bounded what-if studies", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Scenarios", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Live: Monitoring and alert inbox", exact: true }).click();
+  await expect(canvas).toBeVisible();
+  await expect(canvas).toHaveAttribute("data-streaming-identity", "original");
+  await expect.poll(async () => (await imagery()).phase).toBe("ready");
+  expect(errors).toEqual([]);
+});
+
+test("imagery configuration and provider failures recover without replacing the canvas", async ({ page }) => {
+  await installNativeEngine(page);
+  const png = await quadrantTile(page);
+  let denied = true;
+  let requestCount = 0;
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", async route => {
+    requestCount++;
+    await route.fulfill(denied ? { status: 401, body: "Denied" } : { contentType: "image/png", body: png });
+  });
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  const canvas = page.getByTestId("twin-scene");
+  await expect(canvas).toBeVisible();
+  await canvas.evaluate(element => { element.dataset.imageryIdentity = "original"; });
+  await setImageryToken(page, "");
+  await expect(page.getByTestId("imagery-status")).toHaveAttribute("data-phase", "unconfigured");
+  await setImageryToken(page, "imagery-test");
+  await page.getByRole("button", { name: "Imagery settings", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Retry imagery", exact: true })).toBeVisible();
+  expect(requestCount).toBeLessThanOrEqual(12); // At most two source lifecycles, six in flight each.
+  denied = false;
+  await page.getByRole("button", { name: "Retry imagery", exact: true }).click();
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+  await expect(canvas).toHaveAttribute("data-imagery-identity", "original");
+  await expect(page.getByRole("button", { name: "Zoom in", exact: true })).toBeEnabled();
+  await page.getByRole("switch", { name: "Satellite imagery", exact: true }).uncheck();
+  await expect(page.getByTestId("imagery-status")).toHaveAttribute("data-phase", "disabled");
+  await expect(page.getByRole("link", { name: "Mapbox", exact: true })).toHaveCount(0);
+  await page.getByRole("switch", { name: "Satellite imagery", exact: true }).check();
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+  await expect(canvas).toHaveAttribute("data-imagery-identity", "original");
+});
+
+test("Babylon viewport navigates without loading domain assets or terrain", async ({ page }) => {
   await installNativeEngine(page);
   const forbiddenRequests: string[] = [];
   const errors: string[] = [];
   page.on("request", (request) => {
     const url = request.url();
-    if (/\/api\/v1\/.*\/(?:assets(?:\.geojson)?|point-cloud-datasets|map-layers)(?:[/?]|$)|tileset\.json|\.pnts(?:\?|$)|tiles\.mapterhorn\.com|api\.mapbox\.com/.test(url)) forbiddenRequests.push(url);
+    if (/\/api\/v1\/.*\/(?:assets(?:\.geojson)?|point-cloud-datasets|map-layers)(?:[/?]|$)|tileset\.json|\.pnts(?:\?|$)|tiles\.mapterhorn\.com/.test(url)) forbiddenRequests.push(url);
   });
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(`/regions/${fixtures.region.region_id}/live`);

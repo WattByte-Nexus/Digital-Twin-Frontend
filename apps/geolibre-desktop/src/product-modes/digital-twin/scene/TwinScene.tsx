@@ -5,17 +5,27 @@ import { Camera } from "@babylonjs/core/Cameras/camera";
 import { createTwinCamera } from "./camera";
 import { createReferenceGrid } from "./reference-grid";
 import type { TwinSceneProps } from "./types";
+import { createImageryLayer } from "./imagery/imagery-layer";
+import { DEFAULT_TWIN_VIEW_LOCATION } from "./imagery/source";
+import type { ImageryStatus } from "./imagery/types";
 
 /** Persistent Babylon viewport. React owns UI; Babylon owns the canvas and camera. */
-export function TwinScene({ regionId, bounds, theme, viewMode, onReady, onError, className = "" }: TwinSceneProps) {
+export function TwinScene({
+  regionId, bounds, theme, viewMode, onReady, onError,
+  imagerySource = null, onImageryStatus, imageryRetryGeneration = 0,
+  className = "",
+}: TwinSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const callbacks = useRef({ onReady, onError });
-  callbacks.current = { onReady, onError };
+  const callbacks = useRef({ onReady, onError, onImageryStatus });
+  callbacks.current = { onReady, onError, onImageryStatus };
   const west = bounds?.west;
   const south = bounds?.south;
   const east = bounds?.east;
   const north = bounds?.north;
   const runtimeRef = useRef<{
+    scene: Scene;
+    active: boolean;
+    imagery: ReturnType<typeof createImageryLayer> | null;
     navigation: ReturnType<typeof createTwinCamera>;
     grid: ReturnType<typeof createReferenceGrid>;
   } | null>(null);
@@ -49,7 +59,7 @@ export function TwinScene({ regionId, bounds, theme, viewMode, onReady, onError,
         }
         catch (error) {
           failed = true;
-          currentEngine.stopRenderLoop(render);
+          syncActivity();
           callbacks.current.onError(error instanceof Error ? error : new Error(String(error)));
         }
       };
@@ -63,14 +73,23 @@ export function TwinScene({ regionId, bounds, theme, viewMode, onReady, onError,
       function syncActivity() {
         currentEngine.stopRenderLoop(render);
         navigation.camera.detachControl();
-        if (active && !document.hidden && !failed) {
+        const visible = active && !document.hidden && !failed;
+        if (runtimeRef.current) {
+          runtimeRef.current.active = visible;
+          runtimeRef.current.imagery?.setActive(visible);
+        }
+        if (visible) {
           currentEngine.resize();
           navigation.camera.attachControl(canvas, false, false);
           currentEngine.runRenderLoop(render);
         }
       }
       const grid = createReferenceGrid(scene, navigation.camera);
-      runtimeRef.current = { navigation, grid };
+      navigation.controller.focusLocation(DEFAULT_TWIN_VIEW_LOCATION);
+      runtimeRef.current = { scene, navigation, grid, imagery: null, active: true };
+      const imageryObserver = scene.onBeforeRenderObservable.add(() => {
+        runtimeRef.current?.imagery?.update();
+      });
       grid.updateTheme(canvas);
       const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
       const updateMotion = () => {
@@ -88,6 +107,8 @@ export function TwinScene({ regionId, bounds, theme, viewMode, onReady, onError,
       const observer = new ResizeObserver(() => navigation.controller.resize());
       observer.observe(canvas);
       cleanup = () => {
+        runtimeRef.current?.imagery?.dispose();
+        currentScene.onBeforeRenderObservable.remove(imageryObserver);
         runtimeRef.current = null;
         observer.disconnect();
         reducedMotion.removeEventListener("change", updateMotion);
@@ -125,11 +146,47 @@ export function TwinScene({ regionId, bounds, theme, viewMode, onReady, onError,
     try {
       if (west !== undefined && south !== undefined && east !== undefined && north !== undefined) {
         runtime.navigation.controller.focusBounds({ west, south, east, north });
+      } else {
+        runtime.navigation.controller.focusLocation(DEFAULT_TWIN_VIEW_LOCATION);
       }
     } catch (error) {
       callbacks.current.onError(error instanceof Error ? error : new Error(String(error)));
     }
   }, [regionId, west, south, east, north]);
+
+  useEffect(() => {
+    const runtime = runtimeRef.current;
+    if (!runtime) return;
+    const publish = (status: ImageryStatus) => {
+      // Only public counters are exposed for QA; provider URLs never enter the DOM.
+      if (canvasRef.current) canvasRef.current.dataset.imageryState = JSON.stringify({
+        phase: status.phase, loaded: status.loaded, pending: status.pending, failed: status.failed,
+      });
+      runtime.grid.setImageryVisible(
+        status.phase !== "disabled" && status.phase !== "unsupported"
+        && !(status.phase === "error" && status.loaded === 0),
+      );
+      callbacks.current.onImageryStatus?.(status);
+    };
+    if (!imagerySource) {
+      publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0 });
+      return;
+    }
+    const imagery = createImageryLayer(runtime.scene, runtime.navigation, imagerySource, publish);
+    runtime.imagery = imagery;
+    imagery.setActive(runtime.active);
+    if (runtime.active) imagery.update();
+    return () => {
+      // The engine cleanup may have disposed this layer first; disposal is idempotent.
+      imagery.dispose();
+      if (runtime.imagery === imagery) runtime.imagery = null;
+      if (runtimeRef.current === runtime) runtime.grid.setImageryVisible(false);
+    };
+  }, [imagerySource]);
+
+  useEffect(() => {
+    if (imageryRetryGeneration > 0) runtimeRef.current?.imagery?.retry();
+  }, [imageryRetryGeneration]);
 
   useEffect(() => { runtimeRef.current?.navigation.controller.setViewMode(viewMode); }, [viewMode]);
   useEffect(() => {

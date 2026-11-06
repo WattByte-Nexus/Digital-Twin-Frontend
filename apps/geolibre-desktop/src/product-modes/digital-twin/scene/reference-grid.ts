@@ -41,6 +41,10 @@ export function createReferenceGrid(scene: Scene, camera: ArcRotateCamera) {
     ground.position.set(camera.target.x, -camera.radius * 0.00001, camera.target.z);
   });
   return {
+    setImageryVisible(visible: boolean) {
+      // Raster tiles cover y=0; the neutral ground stays behind them for missing tiles.
+      grid.setEnabled(!visible);
+    },
     updateTheme(element: HTMLElement) {
       const background = tokenColor(element, "--background");
       scene.clearColor = new Color4(background.r, background.g, background.b, 1);

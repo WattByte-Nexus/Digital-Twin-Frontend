@@ -72,6 +72,61 @@ test("both poles support focus, geographic bounds and finite local navigation", 
   } finally { f.cleanup(); }
 });
 
+test("distant pan rebases before rendering while preserving geographic center and camera pose", () => {
+  const f = fixture();
+  try {
+    f.controller.focusLocation({ longitude: -105.2211, latitude: 39.7555 });
+    const originalFrame = f.getFrame();
+    f.camera.setTarget(new Vector3(25_000, 0, 10_000), false, false, true);
+    f.scene.render();
+    assert.equal(f.getFrame(), originalFrame, "ordinary regional pan keeps a stable frame");
+    for (const mode of ["3d", "plan"] as const) {
+      f.controller.setViewMode(mode);
+      f.camera.alpha = 0.75;
+      f.camera.radius = 1_000;
+      f.camera.setTarget(new Vector3(25_000_000, 0, 1_000), false, false, true);
+      const center = f.controller.getCenter();
+      const frame = f.getFrame();
+      const { alpha, beta, radius } = f.camera;
+      f.scene.render();
+      assert.notEqual(f.getFrame(), frame);
+      assert.equal(f.camera.target.length(), 0);
+      assert.deepEqual(f.controller.getCenter(), center);
+      assert.equal(f.camera.alpha, alpha);
+      assert.equal(f.camera.beta, beta);
+      assert.equal(f.camera.radius, radius);
+      assert.equal(f.camera.mode, mode === "plan" ? Camera.ORTHOGRAPHIC_CAMERA : Camera.PERSPECTIVE_CAMERA);
+    }
+    f.camera.setTarget(new Vector3(100_001, 0, 0), false, false, true);
+    f.camera.inertialPanningX = 5;
+    f.camera.inertialAlphaOffset = 0.5;
+    f.camera.movement.panAccumulatedPixels.setAll(100);
+    f.controller.resize();
+    assert.equal(f.camera.inertialPanningX, 0);
+    assert.equal(f.camera.inertialAlphaOffset, 0);
+    assert.equal(f.camera.movement.panAccumulatedPixels.length(), 0);
+    assert.equal(f.camera.target.length(), 0);
+  } finally { f.cleanup(); }
+});
+
+test("keyboard pan preserves radius and heading while geographic focus preserves the camera pose", () => {
+  const f = fixture();
+  try {
+    f.camera.alpha = 0.25;
+    f.camera.beta = 0.8;
+    const { alpha, beta, radius } = f.camera;
+    f.handleKey({ key: "ArrowRight", preventDefault() {} } as KeyboardEvent);
+    assert.ok(f.camera.target.length() > 0);
+    assert.equal(f.camera.alpha, alpha);
+    assert.equal(f.camera.beta, beta);
+    assert.equal(f.camera.radius, radius);
+    f.controller.focusLocation({ longitude: 130, latitude: -30 });
+    assert.equal(f.camera.alpha, alpha);
+    assert.equal(f.camera.beta, beta);
+    assert.equal(f.camera.radius, radius);
+  } finally { f.cleanup(); }
+});
+
 test("bounds focus handles the date line and fits region corners in the tilted camera", () => {
   const f = fixture();
   try {

@@ -9,6 +9,7 @@ const RAD = Math.PI / 180;
 const NORTH = -Math.PI / 2;
 const MIN_RADIUS = 10;
 const MAX_RADIUS = 20_000_000;
+const FRAME_REBASE_DISTANCE = 100_000;
 const normalizeLongitude = (value: number) => ((value + 180) % 360 + 360) % 360 - 180;
 
 function validateCoordinate(coordinate: TwinCoordinate) {
@@ -97,6 +98,15 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
   }
 
   function updateProjection() {
+    // Keep ordinary panning in a stable frame, but move its origin before a
+    // distant target loses float precision or leaves the projection's inverse
+    // disk. The frame identity tells geographic layers to rebuild positions.
+    if (Math.hypot(camera.target.x, camera.target.z) > FRAME_REBASE_DISTANCE) {
+      const center = frame.toCoordinate(camera.target);
+      stopMotion();
+      frame = new TwinLocalFrame(center);
+      camera.setTarget(Vector3.Zero(), false, true, true);
+    }
     camera.radius = Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, camera.radius));
     const halfHeight = camera.radius * Math.tan(camera.fov / 2);
     const aspect = aspectRatio();
@@ -116,7 +126,7 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
       stopMotion();
       // Rebase at explicit focus changes to keep the scene near the origin.
       frame = new TwinLocalFrame({ ...coordinate, longitude: normalizeLongitude(coordinate.longitude) });
-      camera.setTarget(Vector3.Zero());
+      camera.setTarget(Vector3.Zero(), false, true, true);
       updateProjection();
     },
     focusBounds(bounds: TwinBounds) {
@@ -183,7 +193,7 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
         } else {
           target.x += (-Math.sin(camera.alpha) * horizontal - Math.cos(camera.alpha) * vertical) * step;
           target.z += (Math.cos(camera.alpha) * horizontal - Math.sin(camera.alpha) * vertical) * step;
-          camera.setTarget(target);
+          camera.setTarget(target, false, false, true);
         }
         break;
       }
@@ -193,5 +203,5 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
   }
 
   updateProjection();
-  return { camera, controller, handleKey, dispose: () => scene.onBeforeRenderObservable.remove(observer) };
+  return { camera, controller, handleKey, getFrame: () => frame, dispose: () => scene.onBeforeRenderObservable.remove(observer) };
 }

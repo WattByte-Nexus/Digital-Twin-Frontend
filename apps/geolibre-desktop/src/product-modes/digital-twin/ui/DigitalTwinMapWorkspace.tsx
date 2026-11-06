@@ -65,6 +65,9 @@ import { type ScenarioRunRequest } from "./simulation-flow";
 import { PersistentTwinSceneHost } from "./PersistentTwinSceneHost";
 import { TwinScene } from "../scene/TwinScene";
 import type { TwinSceneController } from "../scene/types";
+import { resolveTwinImagerySource } from "../scene/imagery/source";
+import type { ImageryStatus } from "../scene/imagery/types";
+import { TwinImageryAttribution, TwinImageryControls } from "./imagery/TwinImageryControls";
 import { AssetsView } from "./assets/AssetsView";
 import { SectionErrorBoundary } from "../../../components/common/error-boundaries";
 import { RunsView } from "./views/RunsView";
@@ -333,6 +336,22 @@ export function DigitalTwinMapWorkspace({
     status: showWeather ? "loading" : "disabled",
   });
   const [engineHealth, setEngineHealth] = useState<EngineHealthLoadState>("checking");
+  const [imagerySource, setImagerySource] = useState(() => resolveTwinImagerySource());
+  const [imageryEnabled, setImageryEnabled] = useState(true);
+  const [imageryRetryGeneration, setImageryRetryGeneration] = useState(0);
+  const [imageryStatus, setImageryStatus] = useState<ImageryStatus>({
+    phase: "loading", loaded: 0, pending: 0, failed: 0,
+  });
+  useEffect(() => {
+    const refresh = () => {
+      const source = resolveTwinImagerySource();
+      setImagerySource((current) => current?.urlTemplate === source?.urlTemplate ? current : source);
+    };
+    // Mount may follow the runtime environment provider's initial settings load.
+    refresh();
+    window.addEventListener("geolibre:runtime-env-change", refresh);
+    return () => window.removeEventListener("geolibre:runtime-env-change", refresh);
+  }, []);
   const [viewMode, setViewMode] = useState<"3d" | "plan">("3d");
   const [activeThemeMode, setActiveThemeMode] = useState(themeMode);
   const [localRegionId, setLocalRegionId] = useState(
@@ -708,7 +727,30 @@ export function DigitalTwinMapWorkspace({
         viewMode={viewMode}
         onReady={handleSceneReady}
         onError={setSceneError}
+        imagerySource={imageryEnabled ? imagerySource : null}
+        onImageryStatus={setImageryStatus}
+        imageryRetryGeneration={imageryRetryGeneration}
       />
+      {!sceneError ? (
+        <div className="pointer-events-none absolute inset-x-20 top-4 z-10 flex justify-end">
+          <TwinImageryControls
+            enabled={imageryEnabled}
+            source={imagerySource}
+            status={imageryStatus}
+            theme={activeThemeMode}
+            onEnabledChange={setImageryEnabled}
+            onRetry={() => setImageryRetryGeneration((generation) => generation + 1)}
+            onOpenConfiguration={onOpenExpertWorkspace
+              ? () => requestWorkspaceChange(onOpenExpertWorkspace)
+              : undefined}
+          />
+        </div>
+      ) : null}
+      {imageryEnabled && imagerySource ? (
+        <div className="absolute inset-x-4 bottom-2 z-10 flex justify-start">
+          <TwinImageryAttribution source={imagerySource} />
+        </div>
+      ) : null}
       {sceneError ? (
         <div role="alert" className="surface-glass-overlay absolute inset-x-4 top-4 z-20 rounded-lg border border-destructive p-4 text-sm text-foreground">
           <p className="font-semibold">The 3D viewport could not start</p>
@@ -756,7 +798,7 @@ export function DigitalTwinMapWorkspace({
               <Maximize aria-hidden="true" className="size-4 text-foreground" strokeWidth={2.5} />
             </Button>
           </div>
-          <div className="absolute bottom-6 right-4 z-10 flex flex-col items-end gap-2">
+          <div className="absolute bottom-16 right-4 z-10 flex flex-col items-end gap-2">
             <DigitalTwinMonitoringStatus
               detail={monitoringStatus.detail}
               label={monitoringStatus.label}

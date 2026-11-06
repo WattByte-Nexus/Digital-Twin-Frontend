@@ -20,5 +20,9 @@ export interface TwinSceneProps {
   viewMode: "3d" | "plan";
   onReady(controller: TwinSceneController | null): void;
   onError(error: Error): void;
+  imagerySource?: ImagerySource | null;
+  onImageryStatus?(status: ImageryStatus): void;
+  imageryRetryGeneration?: number;
   className?: string;
 }
+import type { ImagerySource, ImageryStatus } from "./imagery/types";
