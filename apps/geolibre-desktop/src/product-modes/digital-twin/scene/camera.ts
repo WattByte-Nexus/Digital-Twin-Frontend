@@ -77,10 +77,15 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
   camera.pinchDeltaPercentage = 0.01;
   camera.panningAxis = new Vector3(1, 1, 0);
   camera.mapPanning = true;
+  camera.movement.input.setInteraction("pointer", { button: 0 }, "pan");
+  camera.movement.input.setInteraction("pointer", { button: 0, modifiers: { ctrl: true } }, "rotate");
+  camera.movement.input.setInteraction("pointer", { button: 2 }, "rotate");
+  camera.movement.input.setInteraction("touch", { touchCount: 1 }, "pan");
   camera.inputs.removeByType("ArcRotateCameraKeyboardMoveInput");
   let frame = new TwinLocalFrame({ longitude: 0, latitude: 0 });
   let mode: "3d" | "plan" = "3d";
   let orbitBeta = camera.beta;
+  let surfaceHeight: ((longitude: number, latitude: number) => number | undefined) | undefined;
 
   function aspectRatio() {
     const aspect = scene.getEngine().getAspectRatio(camera);
@@ -97,6 +102,21 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
   }
 
   function updateProjection() {
+    // Terrain clearance must use the distance that will actually render.
+    // Otherwise zooming past a limit changes tilt even though radius is fixed.
+    camera.radius = Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, camera.radius));
+    if (surfaceHeight) {
+      const center = frame.toCoordinate(camera.target);
+      const height = surfaceHeight(center.longitude, center.latitude);
+      if (height !== undefined) camera.target.y = height - (frame.origin.elevation ?? 0);
+      const eye = frame.toCoordinate(camera.position);
+      const eyeGround = surfaceHeight(eye.longitude, eye.latitude);
+      if (eyeGround !== undefined && mode === "3d") {
+        const clearance = Math.max(2, camera.radius * 0.005);
+        const minimumRise = eyeGround - (frame.origin.elevation ?? 0) + clearance - camera.target.y;
+        if (minimumRise > 0) camera.beta = Math.min(camera.beta, Math.acos(Math.min(0.99, minimumRise / camera.radius)));
+      }
+    }
     // Keep ordinary panning in a stable frame, but move its origin before a
     // distant target loses float precision or leaves the projection's inverse
     // disk. The frame identity tells geographic layers to rebuild positions.
@@ -109,7 +129,6 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
     // Babylon accumulates wheel deltas through inertia. Compensate for that
     // glide so reduced-motion users get the same useful navigation scale.
     camera.wheelDeltaPercentage = 0.25 * (1 - camera.inertia);
-    camera.radius = Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, camera.radius));
     const halfHeight = camera.radius * Math.tan(camera.fov / 2);
     const aspect = aspectRatio();
     camera.orthoTop = halfHeight;
@@ -207,5 +226,11 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
   }
 
   updateProjection();
-  return { camera, controller, handleKey, getFrame: () => frame, dispose: () => scene.onBeforeRenderObservable.remove(observer) };
+  return { camera, controller, handleKey, getFrame: () => frame,
+    setSurfaceHeight(sampler: typeof surfaceHeight) {
+      surfaceHeight = sampler;
+      if (!sampler) camera.target.y = 0;
+      updateProjection();
+    },
+    dispose: () => scene.onBeforeRenderObservable.remove(observer) };
 }

@@ -18,9 +18,9 @@ const wrapLongitude = (longitude: number) => ((longitude + 180) % 360 + 360) % 3
  */
 function groundFootprint(camera: ArcRotateCamera): Vector3[] {
   const extent = Math.min(camera.radius * 8, EARTH_CIRCUMFERENCE / 5);
-  const { x, z } = camera.target;
-  let polygon = [new Vector3(x - extent, 0, z - extent), new Vector3(x + extent, 0, z - extent),
-    new Vector3(x + extent, 0, z + extent), new Vector3(x - extent, 0, z + extent)];
+  const { x, y, z } = camera.target;
+  let polygon = [new Vector3(x - extent, y, z - extent), new Vector3(x + extent, y, z - extent),
+    new Vector3(x + extent, y, z + extent), new Vector3(x - extent, y, z + extent)];
   const transform = camera.getViewMatrix().multiply(camera.getProjectionMatrix());
   for (const plane of Frustum.GetPlanes(transform)) {
     const clipped: Vector3[] = [];
@@ -81,7 +81,7 @@ export function selectImageryTiles(camera: ArcRotateCamera, frame: TwinLocalFram
     };
   }
   let bounds = range(zoom);
-  while ((bounds.maxX - bounds.minX + 1) * (bounds.maxY - bounds.minY + 1) > MAX_TILES && zoom > source.minZoom) {
+  while ((bounds.maxX - bounds.minX + 1) * (bounds.maxY - bounds.minY + 1) > (camera.mode === Camera.ORTHOGRAPHIC_CAMERA ? MAX_TILES : 16) && zoom > source.minZoom) {
     bounds = range(--zoom);
   }
   const count = 2 ** zoom;
@@ -102,14 +102,55 @@ export function selectImageryTiles(camera: ArcRotateCamera, frame: TwinLocalFram
     seen.add(key);
     candidates.push({ x: wrappedX, y, z: zoom, key, distance: Math.hypot(x + 0.5 - centerX, y + 0.5 - centerY) });
   }
-  return candidates.sort((a, b) => a.distance - b.distance || a.key.localeCompare(b.key)).slice(0, MAX_TILES)
+  const selected = candidates.sort((a, b) => a.distance - b.distance || a.key.localeCompare(b.key)).slice(0, MAX_TILES)
     .map(({ x, y, z, key }) => ({ x, y, z, key }));
+  if (camera.mode === Camera.ORTHOGRAPHIC_CAMERA) return selected;
+  const planes = Frustum.GetPlanes(camera.getViewMatrix().multiply(camera.getProjectionMatrix()));
+  function tilePoints(tile: ImageryTile) {
+    const [w, s, e, n] = tileToBBOX([tile.x, tile.y, tile.z]);
+    return [[w, s], [e, s], [e, n], [w, n]].map(([longitude, latitude]) => {
+      const point = frame.toWorld({ longitude, latitude });
+      point.y = camera.target.y;
+      return point;
+    });
+  }
+  function detailScore(tile: ImageryTile) {
+    const points = tilePoints(tile);
+    const middle = points.reduce((sum, point) => sum.add(point), Vector3.Zero()).scale(0.25);
+    const distance = Math.max(camera.radius * 0.1, Vector3.Distance(camera.position, middle));
+    const size = Math.max(Vector3.Distance(points[0], points[1]), Vector3.Distance(points[1], points[2]));
+    return size * height / (2 * Math.tan(camera.fov / 2) * distance * source.tileSize);
+  }
+  // Refine nearby ground independently of the distant horizon. A single zoom
+  // for the whole footprint spent the tile budget on the horizon and blurred
+  // the foreground whenever the camera tilted.
+  while (selected.length <= MAX_TILES - 3) {
+    const ranked = selected.filter(tile => tile.z < source.maxZoom)
+      .map(tile => ({ tile, score: detailScore(tile) })).sort((a, b) => b.score - a.score);
+    const best = ranked[0];
+    if (!best || best.score <= 1.25) break;
+    const children: ImageryTile[] = [];
+    for (let dy = 0; dy < 2; dy++) for (let dx = 0; dx < 2; dx++) {
+      const tile = { x: best.tile.x * 2 + dx, y: best.tile.y * 2 + dy, z: best.tile.z + 1, key: "" };
+      tile.key = `${tile.z}/${tile.x}/${tile.y}`;
+      const points = tilePoints(tile);
+      if (!planes.some(plane => points.every(point => plane.dotCoordinate(point) < 0))) children.push(tile);
+    }
+    selected.splice(selected.indexOf(best.tile), 1, ...children);
+  }
+  return selected.sort((a, b) => {
+    const centerDistance = (tile: ImageryTile) => {
+      const [x, y] = pointToTileFraction(center.longitude, center.latitude, tile.z);
+      return Math.hypot(tile.x + 0.5 - x, tile.y + 0.5 - y) / 2 ** tile.z;
+    };
+    return centerDistance(a) - centerDistance(b);
+  });
 }
 
 /** Raster rows are sampled uniformly in Mercator space, not latitude. North is
  * v=1, matching Babylon textures with invertY=true and its ground-mesh winding.
  */
-export function createImageryTileVertexData(tile: ImageryTile, frame: TwinLocalFrame): VertexData {
+export function createImageryTileVertexData(tile: ImageryTile, frame: TwinLocalFrame, elevation?: (longitude: number, latitude: number) => number | undefined): VertexData {
   const { x, y, z } = tile;
   const count = 2 ** z;
   if (![x, y, z].every(Number.isInteger) || z < 0 || z > 24 || x < 0 || y < 0 || x >= count || y >= count) {
@@ -118,7 +159,7 @@ export function createImageryTileVertexData(tile: ImageryTile, frame: TwinLocalF
   const [west, , east] = tileToBBOX([x, y, z]);
   // More subdivision at continental scales keeps the regional projection curved.
   // Same zoom neighbors have identical edge samples, including the date line.
-  const subdivisions = Math.max(4, Math.min(64, 2 ** Math.max(0, 7 - z)));
+  const subdivisions = Math.max(elevation ? 32 : 4, Math.min(64, 2 ** Math.max(0, 7 - z)));
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
@@ -130,8 +171,9 @@ export function createImageryTileVertexData(tile: ImageryTile, frame: TwinLocalF
     for (let column = 0; column <= subdivisions; column++) {
       const u = column / subdivisions;
       const longitude = west + (east - west) * u;
-      const point = frame.toWorld({ longitude, latitude, elevation: frame.origin.elevation ?? 0 });
-      positions.push(point.x, 0, point.z);
+      const height = elevation?.(longitude, latitude) ?? frame.origin.elevation ?? 0;
+      const point = frame.toWorld({ longitude, latitude, elevation: height });
+      positions.push(point.x, point.y, point.z);
       const latitudeRadians = latitude * Math.PI / 180;
       const longitudeRadians = longitude * Math.PI / 180;
       spherePositions.push(new Vector3(Math.cos(latitudeRadians) * Math.cos(longitudeRadians),
@@ -156,6 +198,26 @@ export function createImageryTileVertexData(tile: ImageryTile, frame: TwinLocalF
     const a = row * stride + column;
     triangle(a + stride + 1, a + 1, a);
     triangle(a + stride, a + stride + 1, a);
+  }
+  if (elevation) {
+    // Vertical skirts seal T-junctions between different levels of terrain detail.
+    const boundary: number[] = [];
+    for (let column = 0; column < subdivisions; column++) boundary.push(column);
+    for (let row = 0; row < subdivisions; row++) boundary.push(row * stride + subdivisions);
+    for (let column = subdivisions; column > 0; column--) boundary.push(subdivisions * stride + column);
+    for (let row = subdivisions; row > 0; row--) boundary.push(row * stride);
+    const skirtDepth = Math.max(10, EARTH_CIRCUMFERENCE / count / subdivisions * 0.1);
+    const start = positions.length / 3;
+    for (const index of boundary) {
+      positions.push(positions[index * 3], positions[index * 3 + 1] - skirtDepth, positions[index * 3 + 2]);
+      normals.push(0, 1, 0);
+      uvs.push(uvs[index * 2], uvs[index * 2 + 1]);
+    }
+    for (let i = 0; i < boundary.length; i++) {
+      const next = (i + 1) % boundary.length;
+      if (continuousEdge(boundary[i], boundary[next])) indices.push(boundary[i], start + i, boundary[next], boundary[next], start + i, start + next);
+    }
+    VertexData.ComputeNormals(positions, indices, normals);
   }
   const data = new VertexData();
   data.positions = positions; data.normals = normals; data.uvs = uvs; data.indices = indices;

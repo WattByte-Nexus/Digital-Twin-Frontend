@@ -1,3 +1,4 @@
+import type { TerrainSurface } from "../terrain/terrain";
 import type { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
@@ -49,6 +50,7 @@ async function loadTexture(scene: Scene, source: ImagerySource, tile: ImageryTil
           resolve(texture!);
         }), fail);
       texture.name = `satellite-${tile.key}`;
+      texture.anisotropicFilteringLevel = Math.min(16, scene.getEngine().getCaps().maxAnisotropy);
       texture.wrapU = Texture.CLAMP_ADDRESSMODE;
       texture.wrapV = Texture.CLAMP_ADDRESSMODE;
       if (settled) texture.dispose();
@@ -62,17 +64,19 @@ export function createImageryLayer(
   navigation: { camera: ArcRotateCamera; getFrame(): TwinLocalFrame },
   source: ImagerySource,
   onStatus: (status: ImageryStatus) => void,
+  terrain?: TerrainSurface,
 ) {
   let disposed = false;
   let lastFrame = navigation.getFrame();
   let lastCamera = "";
+  let lastTerrainRevision = -1;
   const streamer = createTileStreamer(source.minZoom, async (tile, signal) => {
     const texture = await loadTexture(scene, source, tile, signal);
     if (signal.aborted || disposed) { texture.dispose(); throw new ImageryLoadError(); }
     const mesh = new Mesh(`satellite-${tile.key}`, scene);
     const material = new StandardMaterial(`satellite-${tile.key}`, scene);
     try {
-      createImageryTileVertexData(tile, navigation.getFrame()).applyToMesh(mesh, true);
+      createImageryTileVertexData(tile, navigation.getFrame(), terrain?.sample).applyToMesh(mesh, true);
       mesh.isPickable = false;
       mesh.setEnabled(false);
       material.disableLighting = true;
@@ -80,9 +84,9 @@ export function createImageryLayer(
       material.diffuseTexture = texture;
       material.specularColor = Color3.Black();
       material.backFaceCulling = false;
-      // Finer tiles win depth testing over covering parents, without moving geographic ground.
-      material.zOffset = -tile.z;
-      material.zOffsetUnits = -tile.z;
+      // Coverage swaps already prevent parent/child overlap. Keep real depth:
+      // slope-scaled polygon offset pulls near-vertical terrain skirts through
+      // the ground and exposes them as tall fins at tile boundaries.
       mesh.material = material;
     } catch {
       mesh.dispose(); material.dispose(); texture.dispose();
@@ -90,7 +94,7 @@ export function createImageryLayer(
     }
     return {
       setVisible(visible: boolean) { mesh.setEnabled(visible); },
-      reproject(frame: TwinLocalFrame) { createImageryTileVertexData(tile, frame).applyToMesh(mesh, true); },
+      reproject(frame: TwinLocalFrame) { createImageryTileVertexData(tile, frame, terrain?.sample).applyToMesh(mesh, true); },
       dispose() { mesh.dispose(); material.dispose(); texture.dispose(); },
     };
   }, onStatus);
@@ -104,8 +108,10 @@ export function createImageryLayer(
       const state = [camera.alpha, camera.beta, camera.radius, camera.target.x, camera.target.y, camera.target.z,
         camera.mode, camera.fov, camera.orthoLeft, camera.orthoRight, camera.orthoTop, camera.orthoBottom,
         engine.getRenderWidth(), engine.getRenderHeight()].join(",");
-      if (frame === lastFrame && state === lastCamera) return;
-      if (frame !== lastFrame) streamer.forEachResource((resource) => resource.reproject(frame));
+      const terrainChanged = lastTerrainRevision !== (terrain?.revision ?? -1);
+      if (frame === lastFrame && state === lastCamera && !terrainChanged) return;
+      if (frame !== lastFrame || terrainChanged) streamer.forEachResource((resource) => resource.reproject(frame));
+      lastTerrainRevision = terrain?.revision ?? -1;
       lastFrame = frame;
       lastCamera = state;
       streamer.setSelection(selectImageryTiles(camera, frame, source));

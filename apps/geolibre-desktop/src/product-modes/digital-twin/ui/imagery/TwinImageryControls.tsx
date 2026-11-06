@@ -1,13 +1,18 @@
 import {
   Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
-  DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenuCheckboxItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@geolibre/ui";
 import { Grid2X2, Image, LoaderCircle, Map, RotateCw, Satellite } from "lucide-react";
 import type { TwinBasemap } from "../../scene/imagery/source";
 import type { ImagerySource, ImageryStatus } from "../../scene/imagery/types";
+import { TERRAIN_SOURCE } from "../../scene/terrain/terrain";
 import mapboxLogo from "./mapbox-logo.svg";
 
 export interface TwinImageryControlsProps {
+  terrainEnabled: boolean;
+  terrainStatus: ImageryStatus;
+  onTerrainChange(enabled: boolean): void;
+  onTerrainRetry(): void;
   basemap: TwinBasemap;
   source: ImagerySource | null;
   status: ImageryStatus;
@@ -17,7 +22,7 @@ export interface TwinImageryControlsProps {
   onOpenConfiguration?: () => void;
 }
 
-export function TwinImageryControls({ basemap, source, status, theme, onBasemapChange, onRetry, onOpenConfiguration }: TwinImageryControlsProps) {
+export function TwinImageryControls({ terrainEnabled, terrainStatus, onTerrainChange, onTerrainRetry, basemap, source, status, theme, onBasemapChange, onRetry, onOpenConfiguration }: TwinImageryControlsProps) {
   const enabled = basemap !== "none";
   const phase = !enabled ? "disabled" : !source ? "unconfigured" : status.phase;
   return (
@@ -40,6 +45,17 @@ export function TwinImageryControls({ basemap, source, status, theme, onBasemapC
           <DropdownMenuRadioItem className="min-h-11 rounded-lg" value="map"><Map aria-hidden="true" className="size-4" />Map</DropdownMenuRadioItem>
           <DropdownMenuRadioItem className="min-h-11 rounded-lg" value="none"><Grid2X2 aria-hidden="true" className="size-4" />No basemap</DropdownMenuRadioItem>
         </DropdownMenuRadioGroup>
+        <DropdownMenuSeparator />
+        <DropdownMenuCheckboxItem checked={terrainEnabled && enabled} disabled={!source || !enabled} onCheckedChange={onTerrainChange} className="min-h-11 rounded-lg">
+          Terrain
+        </DropdownMenuCheckboxItem>
+        {terrainEnabled && enabled && terrainStatus.phase === "loading" ? <p role="status" className="px-2 py-2 text-xs text-muted-foreground">Loading elevation…</p> : null}
+        {terrainEnabled && enabled && terrainStatus.phase === "error" ? (
+          <>
+            <p role="status" className="max-w-72 px-2 py-2 text-sm text-muted-foreground">Some elevation tiles could not load.</p>
+            <DropdownMenuItem onSelect={onTerrainRetry} className="min-h-11 rounded-lg"><RotateCw aria-hidden="true" className="size-4" />Retry terrain</DropdownMenuItem>
+          </>
+        ) : null}
         {enabled && phase === "loading" ? <p role="status" className="flex items-center gap-2 px-2 py-2 text-xs text-muted-foreground"><LoaderCircle aria-hidden="true" className="size-3 motion-safe:animate-spin" />Loading map…</p> : null}
         {enabled && !source ? (
           <>
@@ -62,14 +78,14 @@ export function TwinImageryControls({ basemap, source, status, theme, onBasemapC
 }
 
 /** Provider credits remain readable without a floating settings card over the map. */
-export function TwinImageryAttribution({ source }: { source: ImagerySource }) {
+export function TwinImageryAttribution({ source, terrainEnabled = false }: { source: ImagerySource; terrainEnabled?: boolean }) {
   const linkClassName = "relative inline-flex items-center rounded-sm py-1 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring after:absolute after:inset-x-0 after:top-1/2 after:h-11 after:-translate-y-1/2";
   return (
     <div className="surface-glass-overlay flex max-w-full flex-wrap items-center justify-end gap-x-2 rounded-sm px-2 text-xs text-foreground" aria-label="Map attribution">
       <a href="https://www.mapbox.com/" target="_blank" rel="noopener noreferrer" className={linkClassName}>
         <img src={mapboxLogo} width={81} height={20} alt="Mapbox" />
       </a>
-      {source.attribution.map(credit => (
+      {[...source.attribution, ...(terrainEnabled ? TERRAIN_SOURCE.attribution : [])].map(credit => (
         <a key={credit.href} href={credit.href} target="_blank" rel="noopener noreferrer" className={linkClassName}>{credit.label}</a>
       ))}
     </div>

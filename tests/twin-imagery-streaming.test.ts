@@ -180,6 +180,72 @@ test("the resident cache is hard capped and evicted GPU resources are released o
   assert.ok(f.resources.every((resource) => resource.disposed === 1));
 });
 
+test("returning to a view before its canceled requests finish discards stale resources and reloads it", async () => {
+  const f = fixture();
+  const original = Array.from({ length: 12 }, (_, x) => tile(x));
+  f.streamer.setSelection(original);
+  await settle();
+  const canceled = f.requests.slice();
+  f.streamer.setSelection([tile(100)]);
+  f.streamer.setSelection(original);
+  await settle();
+  assert.equal(f.requests.length, IMAGERY_CONCURRENCY, "canceled work still occupies its request slots until settled");
+  assert.ok(canceled.every(request => request.signal.aborted));
+
+  // Simulate a decoder that finishes after cancellation. Revisiting the same
+  // keys must not allow those stale resources to replace the new requests.
+  for (const request of canceled) request.finish();
+  await settle();
+  assert.ok(f.resources.every(resource => resource.disposed === 1 && !resource.visible));
+  let completed = canceled.length;
+  while (completed < f.requests.length) {
+    const pending = f.requests.slice(completed);
+    completed = f.requests.length;
+    assert.ok(pending.length <= IMAGERY_CONCURRENCY);
+    for (const request of pending) request.finish();
+    await settle();
+  }
+  assert.equal(f.statuses.at(-1)?.phase, "ready");
+  assert.deepEqual(f.resources.filter(resource => resource.visible).map(resource => resource.key).sort(), original.map(tile => tile.key).sort());
+  assert.equal(f.requests.length, canceled.length + original.length);
+  f.streamer.dispose();
+  f.streamer.dispose();
+  assert.ok(f.resources.every(resource => resource.disposed === 1));
+});
+
+test("long mixed-zoom navigation stays bounded and never displays overlapping parent and child coverage", async () => {
+  const f = fixture(13);
+  let completed = 0;
+  for (let view = 0; view < 12; view++) {
+    // Each selected tile has a distinct parent: 64 selected tiles plus 64
+    // progressively loaded parents exercise the full ownership limit.
+    const selection = Array.from({ length: 64 }, (_, index) => {
+      const x = view * 256 + index * 2;
+      return index % 2 === 0 ? tile(x, 0, 14) : tile(x * 2, 0, 15);
+    });
+    f.streamer.setSelection(selection);
+    await settle();
+    while (completed < f.requests.length) {
+      const pending = f.requests.slice(completed);
+      completed = f.requests.length;
+      assert.ok(pending.length <= IMAGERY_CONCURRENCY);
+      for (const request of pending) request.finish();
+      await settle();
+      assert.ok(f.resources.filter(resource => resource.disposed === 0).length <= IMAGERY_RESIDENT_LIMIT);
+      const visible = f.resources.filter(resource => resource.visible).map(resource => resource.key.split("/").map(Number));
+      for (const [z, x, y] of visible) {
+        assert.ok(!visible.some(([otherZ, otherX, otherY]) => otherZ < z
+          && Math.floor(x / 2 ** (z - otherZ)) === otherX
+          && Math.floor(y / 2 ** (z - otherZ)) === otherY), "parent and child meshes must never compete for depth");
+      }
+    }
+    assert.equal(f.statuses.at(-1)?.phase, "ready", `view ${view} must finish even when the cache is full`);
+    assert.equal(f.resources.filter(resource => resource.visible).length, selection.length);
+  }
+  f.streamer.dispose();
+  assert.ok(f.resources.every(resource => resource.disposed === 1));
+});
+
 test("ordinary failures are finite until explicit retry and never expose request errors", async () => {
   const f = fixture();
   f.streamer.setSelection([tile(1)]);

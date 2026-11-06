@@ -6,7 +6,7 @@ import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { Scene } from "@babylonjs/core/scene";
 import type { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
 
-function tokenColor(element: HTMLElement, token: string): Color3 {
+export function tokenColor(element: HTMLElement, token: string): Color3 {
   const context = document.createElement("canvas").getContext("2d");
   if (!context) throw new Error("Canvas color conversion is unavailable.");
   context.fillStyle = `hsl(${getComputedStyle(element).getPropertyValue(token).trim()})`;

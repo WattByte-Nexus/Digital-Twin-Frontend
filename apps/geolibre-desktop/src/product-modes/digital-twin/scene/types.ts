@@ -23,6 +23,11 @@ export interface TwinSceneProps {
   imagerySource?: ImagerySource | null;
   onImageryStatus?(status: ImageryStatus): void;
   imageryRetryGeneration?: number;
+  terrainEnabled?: boolean;
+  terrainRetryGeneration?: number;
+  onTerrainStatus?(status: ImageryStatus): void;
+  physicsTestGeneration?: number;
+  onPhysicsTestStatus?(status: "idle" | "loading" | "running" | "error"): void;
   className?: string;
 }
 import type { ImagerySource, ImageryStatus } from "./imagery/types";

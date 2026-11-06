@@ -339,6 +339,11 @@ export function DigitalTwinMapWorkspace({
   const [basemap, setBasemap] = useState<TwinBasemap>("satellite");
   const [imagerySource, setImagerySource] = useState(() => resolveTwinImagerySource("satellite"));
   const [imageryRetryGeneration, setImageryRetryGeneration] = useState(0);
+  const [terrainEnabled, setTerrainEnabled] = useState(true);
+  const [terrainRetryGeneration, setTerrainRetryGeneration] = useState(0);
+  const [terrainStatus, setTerrainStatus] = useState<ImageryStatus>({ phase: "loading", loaded: 0, pending: 0, failed: 0 });
+  const [physicsTestGeneration, setPhysicsTestGeneration] = useState(0);
+  const [physicsTestStatus, setPhysicsTestStatus] = useState<"idle" | "loading" | "running" | "error">("idle");
   const [imageryStatus, setImageryStatus] = useState<ImageryStatus>({
     phase: "loading", loaded: 0, pending: 0, failed: 0,
   });
@@ -730,10 +735,15 @@ export function DigitalTwinMapWorkspace({
         imagerySource={imagerySource}
         onImageryStatus={setImageryStatus}
         imageryRetryGeneration={imageryRetryGeneration}
+        terrainEnabled={terrainEnabled && Boolean(imagerySource)}
+        terrainRetryGeneration={terrainRetryGeneration}
+        onTerrainStatus={setTerrainStatus}
+        physicsTestGeneration={physicsTestGeneration}
+        onPhysicsTestStatus={setPhysicsTestStatus}
       />
       {imagerySource ? (
         <div className="pointer-events-none absolute inset-x-4 bottom-2 z-10 flex justify-end">
-          <div className="pointer-events-auto"><TwinImageryAttribution source={imagerySource} /></div>
+          <div className="pointer-events-auto"><TwinImageryAttribution source={imagerySource} terrainEnabled={terrainEnabled} /></div>
         </div>
       ) : null}
       {sceneError ? (
@@ -883,6 +893,10 @@ export function DigitalTwinMapWorkspace({
                 showLiveSceneChrome ? (
                   <div className="flex items-center gap-1">
                     <TwinImageryControls
+                      terrainEnabled={terrainEnabled}
+                      terrainStatus={terrainStatus}
+                      onTerrainChange={enabled => { setPhysicsTestGeneration(0); setTerrainEnabled(enabled); }}
+                      onTerrainRetry={() => setTerrainRetryGeneration(generation => generation + 1)}
                       basemap={basemap}
                       source={imagerySource}
                       status={imageryStatus}
@@ -893,6 +907,25 @@ export function DigitalTwinMapWorkspace({
                         ? () => requestWorkspaceChange(onOpenExpertWorkspace)
                         : undefined}
                     />
+                    <Button
+                      size="sm" variant="ghost"
+                      disabled={!sceneController || physicsTestStatus === "loading" || (terrainEnabled && terrainStatus.phase === "loading")}
+                      className="min-h-11 motion-safe:active:scale-[0.97]"
+                      onClick={() => {
+                        setBasemap("satellite");
+                        changeViewMode("3d");
+                        setPhysicsTestGeneration(generation => generation + 1);
+                      }}
+                    >
+                      <FlaskConical aria-hidden="true" className="size-4" />
+                      {physicsTestStatus === "loading" ? "Loading physics…" : "Drop objects"}
+                    </Button>
+                    {physicsTestGeneration > 0 ? (
+                      <Button size="sm" variant="ghost" className="min-h-11" onClick={() => setPhysicsTestGeneration(0)}>
+                        Clear objects
+                      </Button>
+                    ) : null}
+                    {physicsTestStatus === "error" ? <span role="alert" className="text-sm text-destructive">Physics unavailable. Try again.</span> : null}
                     <SceneCameraControls
                       controller={sceneController}
                       viewMode={viewMode}

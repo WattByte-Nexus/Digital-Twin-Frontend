@@ -89,6 +89,12 @@ export function createTileStreamer<Resource extends ImageryResource>(
         }
       }
     }
+    // Swap a covered group together: parent and child terrain must never overlap.
+    // Their differently tessellated surfaces cannot be ordered by a depth bias.
+    for (const key of visible) {
+      const tile = entries.get(key)!.tile;
+      if ([...visible].some(other => other !== key && covers(entries.get(other)!.tile, tile))) visible.delete(key);
+    }
     return visible;
   }
 

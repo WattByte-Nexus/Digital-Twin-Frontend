@@ -92,8 +92,10 @@ test("selection covers visible ground pixels in plan, rotated and tilted views",
         const direction = far.subtract(near);
         const world = near.add(direction.scale(-near.y / direction.y));
         const coordinate = f.getFrame().toCoordinate(world);
-        const [x, y, z] = pointToTile(coordinate.longitude, coordinate.latitude, tiles[0].z);
-        assert.ok(keys.has(`${z}/${x}/${y}`), `Missing ${z}/${x}/${y} at ${screenX},${screenY} in ${mode}`);
+        assert.ok(tiles.some(tile => {
+          const [x, y, z] = pointToTile(coordinate.longitude, coordinate.latitude, tile.z);
+          return keys.has(`${z}/${x}/${y}`);
+        }), `Missing ground at ${screenX},${screenY} in ${mode}`);
       }
     }
   } finally { f.cleanup(); }
@@ -197,5 +199,23 @@ test("invalid tile/source/camera coordinates are rejected without unbounded loop
     }
     f.camera.radius = NaN;
     assert.deepEqual(selectImageryTiles(f.camera, f.getFrame(), source), []);
+  } finally { f.cleanup(); }
+});
+
+
+test("tilted views retain multiple levels of detail without overlapping selected tiles", () => {
+  const f = fixture();
+  try {
+    f.camera.beta = 1.35;
+    f.scene.render();
+    const tiles = selectImageryTiles(f.camera, f.getFrame(), source);
+    assert.ok(new Set(tiles.map(tile => tile.z)).size > 1);
+    assert.ok(tiles.length <= 64);
+    for (const tile of tiles) for (const other of tiles) {
+      if (tile === other || tile.z > other.z) continue;
+      const scale = 2 ** (other.z - tile.z);
+      assert.ok(Math.floor(other.x / scale) !== tile.x || Math.floor(other.y / scale) !== tile.y,
+        "foreground refinement must replace its parent, not overlap it");
+    }
   } finally { f.cleanup(); }
 });

@@ -1,7 +1,9 @@
 import { useEffect, useRef } from "react";
+import "@babylonjs/core/Culling/ray";
 import { Engine } from "@babylonjs/core/Engines/engine";
 import { Scene } from "@babylonjs/core/scene";
 import { Camera } from "@babylonjs/core/Cameras/camera";
+import { createTerrain } from "./terrain/terrain";
 import { createTwinCamera } from "./camera";
 import { createReferenceGrid } from "./reference-grid";
 import type { TwinSceneProps } from "./types";
@@ -13,11 +15,13 @@ import type { ImageryStatus } from "./imagery/types";
 export function TwinScene({
   regionId, bounds, theme, viewMode, onReady, onError,
   imagerySource = null, onImageryStatus, imageryRetryGeneration = 0,
+  terrainEnabled = false, terrainRetryGeneration = 0, onTerrainStatus,
+  physicsTestGeneration = 0, onPhysicsTestStatus,
   className = "",
 }: TwinSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const callbacks = useRef({ onReady, onError, onImageryStatus });
-  callbacks.current = { onReady, onError, onImageryStatus };
+  const callbacks = useRef({ onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus });
+  callbacks.current = { onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus };
   const west = bounds?.west;
   const south = bounds?.south;
   const east = bounds?.east;
@@ -25,6 +29,8 @@ export function TwinScene({
   const runtimeRef = useRef<{
     scene: Scene;
     active: boolean;
+    terrain: ReturnType<typeof createTerrain> | null;
+    physics: ReturnType<typeof import("./physics-test").createPhysicsTest> | null;
     imagery: ReturnType<typeof createImageryLayer> | null;
     navigation: ReturnType<typeof createTwinCamera>;
     grid: ReturnType<typeof createReferenceGrid>;
@@ -77,17 +83,19 @@ export function TwinScene({
         if (runtimeRef.current) {
           runtimeRef.current.active = visible;
           runtimeRef.current.imagery?.setActive(visible);
+          runtimeRef.current.terrain?.setActive(visible);
         }
         if (visible) {
           currentEngine.resize();
-          navigation.camera.attachControl(canvas, false, false);
+          navigation.camera.attachControl(false, false, 0);
           currentEngine.runRenderLoop(render);
         }
       }
       const grid = createReferenceGrid(scene, navigation.camera);
       navigation.controller.focusLocation(DEFAULT_TWIN_VIEW_LOCATION);
-      runtimeRef.current = { scene, navigation, grid, imagery: null, active: true };
+      runtimeRef.current = { scene, navigation, grid, imagery: null, physics: null, terrain: null, active: true };
       const imageryObserver = scene.onBeforeRenderObservable.add(() => {
+        runtimeRef.current?.terrain?.update();
         runtimeRef.current?.imagery?.update();
       });
       grid.updateTheme(canvas);
@@ -99,6 +107,12 @@ export function TwinScene({
       updateMotion();
       reducedMotion.addEventListener("change", updateMotion);
       const preventMenu = (event: Event) => event.preventDefault();
+      const doubleClick = (event: MouseEvent) => {
+        if (currentScene.pick(event.offsetX, event.offsetY)?.pickedMesh?.name.startsWith("physics-test-")) return;
+        event.preventDefault();
+        navigation.controller.zoomBy(event.shiftKey ? 0.5 : 2);
+      };
+      canvas.addEventListener("dblclick", doubleClick);
       const focusCanvas = () => canvas.focus({ preventScroll: true });
       canvas.addEventListener("contextmenu", preventMenu);
       canvas.addEventListener("pointerdown", focusCanvas);
@@ -107,11 +121,14 @@ export function TwinScene({
       const observer = new ResizeObserver(() => navigation.controller.resize());
       observer.observe(canvas);
       cleanup = () => {
+        runtimeRef.current?.physics?.dispose();
+        runtimeRef.current?.terrain?.dispose();
         runtimeRef.current?.imagery?.dispose();
         currentScene.onBeforeRenderObservable.remove(imageryObserver);
         runtimeRef.current = null;
         observer.disconnect();
         reducedMotion.removeEventListener("change", updateMotion);
+        canvas.removeEventListener("dblclick", doubleClick);
         canvas.removeEventListener("contextmenu", preventMenu);
         canvas.removeEventListener("pointerdown", focusCanvas);
         canvas.removeEventListener("keydown", navigation.handleKey);
@@ -158,6 +175,35 @@ export function TwinScene({
     const runtime = runtimeRef.current;
     if (!runtime) return;
     const publish = (status: ImageryStatus) => {
+      if (canvasRef.current) canvasRef.current.dataset.terrainState = JSON.stringify({
+        ...status, elevation: runtime.navigation.controller.getCenter().elevation,
+      });
+      callbacks.current.onTerrainStatus?.(status);
+    };
+    if (!terrainEnabled) {
+      publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0 });
+      return;
+    }
+    const terrain = createTerrain(runtime.navigation, publish);
+    runtime.terrain = terrain;
+    runtime.navigation.setSurfaceHeight(terrain.sample);
+    terrain.setActive(runtime.active);
+    if (runtime.active) terrain.update();
+    return () => {
+      terrain.dispose();
+      runtime.navigation.setSurfaceHeight(undefined);
+      if (runtime.terrain === terrain) runtime.terrain = null;
+    };
+  }, [terrainEnabled]);
+
+  useEffect(() => {
+    if (terrainRetryGeneration > 0) runtimeRef.current?.terrain?.retry();
+  }, [terrainRetryGeneration]);
+
+  useEffect(() => {
+    const runtime = runtimeRef.current;
+    if (!runtime) return;
+    const publish = (status: ImageryStatus) => {
       // Only public counters are exposed for QA; provider URLs never enter the DOM.
       if (canvasRef.current) canvasRef.current.dataset.imageryState = JSON.stringify({
         phase: status.phase, loaded: status.loaded, pending: status.pending, failed: status.failed,
@@ -172,7 +218,7 @@ export function TwinScene({
       publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0 });
       return;
     }
-    const imagery = createImageryLayer(runtime.scene, runtime.navigation, imagerySource, publish);
+    const imagery = createImageryLayer(runtime.scene, runtime.navigation, imagerySource, publish, runtime.terrain ?? undefined);
     runtime.imagery = imagery;
     imagery.setActive(runtime.active);
     if (runtime.active) imagery.update();
@@ -182,22 +228,74 @@ export function TwinScene({
       if (runtime.imagery === imagery) runtime.imagery = null;
       if (runtimeRef.current === runtime) runtime.grid.setImageryVisible(false);
     };
-  }, [imagerySource]);
+  }, [imagerySource, terrainEnabled]);
 
   useEffect(() => {
     if (imageryRetryGeneration > 0) runtimeRef.current?.imagery?.retry();
   }, [imageryRetryGeneration]);
 
   useEffect(() => { runtimeRef.current?.navigation.controller.setViewMode(viewMode); }, [viewMode]);
+
+  useEffect(() => {
+    const runtime = runtimeRef.current;
+    const canvas = canvasRef.current;
+    if (!runtime || !canvas) return;
+    const publish = (phase: "idle" | "loading" | "running" | "error") => {
+      canvas.dataset.physicsState = JSON.stringify({ phase });
+      callbacks.current.onPhysicsTestStatus?.(phase);
+    };
+    if (!physicsTestGeneration) { publish("idle"); return; }
+    let cancelled = false;
+    let demo: typeof runtime.physics = null;
+    let frameObserver: ReturnType<typeof runtime.scene.onBeforeRenderObservable.add> = null;
+    publish("loading");
+    void (async () => {
+      const { loadTestPhysics, createPhysicsTest } = await import("./physics-test");
+      const instance = await loadTestPhysics();
+      if (cancelled || runtime.scene.isDisposed) return;
+      const { navigation } = runtime;
+      // Rebase at the visible location, then frame the local drop in meters.
+      navigation.controller.focusLocation(navigation.controller.getCenter());
+      navigation.controller.setViewMode("3d");
+      navigation.controller.zoomBy(navigation.camera.radius / 65);
+      navigation.camera.beta = Math.PI / 3;
+      demo = createPhysicsTest(runtime.scene, instance, canvas, navigation.getFrame(), runtime.terrain ?? undefined);
+      runtime.physics = demo;
+      const frame = navigation.getFrame();
+      frameObserver = runtime.scene.onBeforeRenderObservable.add(() => {
+        // A new geographic origin invalidates this deliberately local experiment.
+        if (navigation.getFrame() !== frame) {
+          demo?.dispose();
+          runtime.physics = null;
+          runtime.scene.onBeforeRenderObservable.remove(frameObserver);
+          publish("idle");
+        }
+      });
+      publish("running");
+    })().catch(error => {
+      if (!cancelled) {
+        console.error("Physics test could not start", error);
+        publish("error");
+      }
+    });
+    return () => {
+      cancelled = true;
+      runtime.scene.onBeforeRenderObservable.remove(frameObserver);
+      demo?.dispose();
+      if (runtime.physics === demo) runtime.physics = null;
+    };
+  }, [physicsTestGeneration, regionId]);
+
   useEffect(() => {
     if (canvasRef.current) runtimeRef.current?.grid.updateTheme(canvasRef.current);
+    runtimeRef.current?.physics?.updateTheme();
   }, [theme]);
 
   return <canvas
     ref={canvasRef}
     data-testid="twin-scene"
     tabIndex={0}
-    aria-label="Digital twin scene. Drag to orbit, right-drag to pan, scroll to zoom. Arrow keys pan, Shift and arrows orbit, plus and minus zoom, N resets north."
+    aria-label="Digital twin scene. Drag a test object to pick it up; release to drop it. Drag empty space to pan; right-drag or Ctrl-drag to rotate and tilt; scroll or double-click to zoom. Arrow keys pan, Shift and arrows orbit, plus and minus zoom, N resets north."
     className={`block h-full w-full touch-none bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${theme === "dark" ? "dark" : "theme-light"} ${className}`}
   />;
 }

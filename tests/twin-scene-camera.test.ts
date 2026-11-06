@@ -214,3 +214,50 @@ test("reference grid stays near a panned camera and scene disposal releases mesh
     assert.equal(ground.isDisposed(), true);
   } finally { f.cleanup(); }
 });
+
+
+test("terrain tracking preserves zoom and geographic identity through height changes and rebasing", () => {
+  const f = fixture();
+  try {
+    f.controller.focusLocation({ longitude: -105, latitude: 40 });
+    const radius = f.camera.radius;
+    f.setSurfaceHeight(() => 1730);
+    f.scene.render();
+    assert.equal(f.controller.getCenter().elevation, 1730);
+    assert.equal(f.camera.radius, radius);
+    f.controller.focusLocation(f.controller.getCenter());
+    f.scene.render();
+    assert.equal(f.camera.target.y, 0);
+    assert.equal(f.controller.getCenter().elevation, 1730);
+    f.setSurfaceHeight(undefined);
+    assert.equal(f.camera.target.y, 0);
+  } finally { f.cleanup(); }
+});
+
+test("zooming against the distance limit preserves terrain-safe tilt", () => {
+  const f = fixture();
+  try {
+    f.setSurfaceHeight(() => 1730);
+    f.camera.radius = f.camera.lowerRadiusLimit!;
+    f.camera.beta = Math.acos(2 / f.camera.radius);
+    f.scene.render();
+    const { beta, radius } = f.camera;
+    f.controller.zoomBy(1.2);
+    assert.equal(f.camera.radius, radius);
+    assert.equal(f.camera.beta, beta, "a blocked zoom must not tilt the view");
+    f.controller.zoomBy(Number.MAX_VALUE);
+    assert.equal(f.camera.radius, radius);
+    assert.equal(f.camera.beta, beta);
+  } finally { f.cleanup(); }
+});
+
+test("native camera bindings restore pan, right-drag rotate and Ctrl-drag rotate", () => {
+  const f = fixture();
+  try {
+    const input = f.camera.movement.input;
+    assert.equal(input.resolveInteraction("pointer", { button: 0 })?.interaction, "pan");
+    assert.equal(input.resolveInteraction("pointer", { button: 2 })?.interaction, "rotate");
+    assert.equal(input.resolveInteraction("pointer", { button: 0, modifiers: { ctrl: true } })?.interaction, "rotate");
+    assert.equal(input.resolveInteraction("touch", { touchCount: 1 })?.interaction, "pan");
+  } finally { f.cleanup(); }
+});
