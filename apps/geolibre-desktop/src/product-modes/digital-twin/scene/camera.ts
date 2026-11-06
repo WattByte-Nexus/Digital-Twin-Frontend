@@ -74,7 +74,6 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
   camera.upperRadiusLimit = MAX_RADIUS;
   camera.lowerBetaLimit = 0.01;
   camera.upperBetaLimit = Math.PI / 2 - 0.02;
-  camera.wheelDeltaPercentage = 0.01;
   camera.pinchDeltaPercentage = 0.01;
   camera.panningAxis = new Vector3(1, 1, 0);
   camera.mapPanning = true;
@@ -107,6 +106,9 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
       frame = new TwinLocalFrame(center);
       camera.setTarget(Vector3.Zero(), false, true, true);
     }
+    // Babylon accumulates wheel deltas through inertia. Compensate for that
+    // glide so reduced-motion users get the same useful navigation scale.
+    camera.wheelDeltaPercentage = 0.25 * (1 - camera.inertia);
     camera.radius = Math.max(MIN_RADIUS, Math.min(MAX_RADIUS, camera.radius));
     const halfHeight = camera.radius * Math.tan(camera.fov / 2);
     const aspect = aspectRatio();
@@ -114,7 +116,9 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
     camera.orthoBottom = -halfHeight;
     camera.orthoLeft = -halfHeight * aspect;
     camera.orthoRight = halfHeight * aspect;
-    camera.minZ = Math.max(0.1, camera.radius / 10_000);
+    // Reserve depth precision for the visible regional scene. A near plane
+    // 10,000 times closer than the target made coplanar imagery depths unstable.
+    camera.minZ = Math.max(0.1, camera.radius / 100);
     camera.maxZ = camera.radius * 100;
     camera.panningSensibility = 1_000 / camera.radius;
   }

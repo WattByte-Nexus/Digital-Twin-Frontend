@@ -201,6 +201,12 @@ test("reference grid stays near a panned camera and scene disposal releases mesh
     assert.ok(Math.abs(reference.position.z - f.camera.target.z) <= reference.scaling.z / 2);
     assert.equal(ground.position.x, f.camera.target.x);
     assert.equal(ground.position.z, f.camera.target.z);
+    grid.setImageryVisible(true);
+    assert.equal(reference.isEnabled(), false);
+    assert.equal(ground.isEnabled(), false, "reference ground must not compete with satellite imagery in the depth buffer");
+    grid.setImageryVisible(false);
+    assert.equal(reference.isEnabled(), true);
+    assert.equal(ground.isEnabled(), true);
     assert.equal(f.scene.textures.length, 0);
     grid.dispose();
     f.scene.dispose();

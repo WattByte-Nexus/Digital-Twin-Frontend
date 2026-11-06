@@ -193,6 +193,40 @@ for (const view of ["Plan view", "3D view"]) test(`zooming out in ${view} keeps 
   } finally { release(); }
 });
 
+for (const motion of ["reduce", "no-preference"] as const) test(`wheel zoom stays responsive and does not flash the ground (${motion})`, async ({ page }) => {
+  await installNativeEngine(page);
+  await page.emulateMedia({ reducedMotion: motion });
+  const png = await imageryTile(page, true);
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ contentType: "image/png", body: png }));
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  await setImageryToken(page, "imagery-test");
+  const canvas = page.getByTestId("twin-scene");
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+  const result = await canvas.evaluate(async element => {
+    const surface = element as HTMLCanvasElement;
+    const gl = surface.getContext("webgl2") ?? surface.getContext("webgl");
+    if (!gl) throw new Error("WebGL is unavailable");
+    const radius = () => JSON.parse(surface.dataset.cameraState!).radius as number;
+    const before = radius();
+    let missing = 0;
+    const pixel = new Uint8Array(4);
+    // Sample the actual framebuffer each animation frame, including moving
+    // frames. Screenshots taken after the camera settles miss depth flicker.
+    for (let frame = 0; frame < 150; frame++) {
+      if (frame < 120) surface.dispatchEvent(new WheelEvent("wheel", { deltaY: 4, bubbles: true, cancelable: true }));
+      await new Promise<void>(resolve => requestAnimationFrame(() => {
+        gl.readPixels(Math.floor(surface.width / 2), Math.floor(surface.height / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        if (pixel[0] < 220 || pixel[1] > 30 || pixel[2] > 30) missing++;
+        resolve();
+      }));
+    }
+    return { before, after: radius(), missing };
+  });
+  expect(result.missing, "ground flashed through loaded imagery during wheel zoom").toBe(0);
+  expect(result.after / result.before, "trackpad zoom should cover several detail levels in one gesture").toBeGreaterThan(3);
+  expect(result.after / result.before).toBeLessThan(8);
+});
+
 test("imagery configuration and provider failures recover without replacing the canvas", async ({ page }) => {
   await installNativeEngine(page);
   const png = await imageryTile(page);

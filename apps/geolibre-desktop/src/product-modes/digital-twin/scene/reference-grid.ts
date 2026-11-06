@@ -42,8 +42,11 @@ export function createReferenceGrid(scene: Scene, camera: ArcRotateCamera) {
   });
   return {
     setImageryVisible(visible: boolean) {
-      // Raster tiles cover y=0; the neutral ground stays behind them for missing tiles.
+      // The scene clear color fills missing imagery. Do not draw a second,
+      // almost coplanar ground surface underneath tiles: it can win rounded
+      // depth tests and flash through them while the camera moves.
       grid.setEnabled(!visible);
+      ground.setEnabled(!visible);
     },
     updateTheme(element: HTMLElement) {
       const background = tokenColor(element, "--background");
