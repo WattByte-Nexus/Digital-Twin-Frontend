@@ -12,7 +12,7 @@ export interface ImageryResource {
 
 export class ImageryLoadError extends Error {
   constructor(readonly sourceWide = false, readonly missingTile = false) {
-    super("Satellite imagery could not be loaded. Check the imagery configuration or connection and retry.");
+    super("Map tiles could not be loaded. Check the imagery configuration or connection and retry.");
   }
 }
 
@@ -60,7 +60,7 @@ export function createTileStreamer<Resource extends ImageryResource>(
       loaded,
       pending: sourceFailed ? 0 : selected.length - loaded - failed,
       failed,
-      ...(sourceFailed || failed > 0 ? { message: "Some satellite imagery is unavailable. Check the imagery configuration or connection and retry." } : {}),
+      ...(sourceFailed || failed > 0 ? { message: "Some map tiles are unavailable. Check the imagery configuration or connection and retry." } : {}),
     };
     const signature = JSON.stringify(status);
     if (signature !== lastStatus) { lastStatus = signature; onStatus(status); }

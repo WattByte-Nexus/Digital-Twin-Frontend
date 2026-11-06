@@ -1,14 +1,14 @@
-# Babylon satellite imagery
+# Babylon basemaps
 
-The digital twin uses Babylon for its viewport and streams Mapbox satellite XYZ tiles onto flat geographic ground. Elevation, LiDAR, utility assets, street labels and simulation overlays are separate capabilities and are not loaded by this layer.
+The digital twin uses Babylon for its viewport and streams Mapbox satellite or Streets XYZ raster tiles onto flat geographic ground. Elevation, LiDAR, utility assets, independently controlled vector labels and simulation overlays are separate capabilities and are not loaded by this layer.
 
 ## Configuration
 
 Use the existing public `VITE_MAPBOX_ACCESS_TOKEN` configuration, or the runtime Environment Variables settings in the expert workspace. Runtime changes apply without recreating the Babylon engine. Build environment changes require restarting the dev server or rebuilding the deployment. Do not put secret server tokens in frontend configuration.
 
-Imagery settings in the viewport can disable satellite imagery or retry failed requests. Without a configured token, camera navigation and the reference grid remain available. A missing backend does not block the development viewport. If a region has no bounds, the initial view is the existing Golden-area viewing location; this does not create a region or fabricate Engine data.
+The top toolbar’s Surface menu switches between Satellite imagery, Map (Mapbox Streets v12, including rendered roads and labels), and No basemap. It also exposes retry and configuration help when needed. Both styles use the same bounded Babylon tile pipeline; switching preserves the camera and canvas. The Streets source uses the Mapbox Static Tiles API at 256px with zoom levels 0–22. Without a configured token, camera navigation and the reference grid remain available. A missing backend does not block the development viewport. If a region has no bounds, the initial view is the existing Golden-area viewing location; this does not create a region or fabricate Engine data.
 
-Mapbox logo and attribution links remain visible while imagery is enabled. Imagery remains the same in light/dark UI themes.
+Mapbox logo and attribution links remain visible in a compact bottom-right strip while a basemap is enabled. Maxar attribution applies only to satellite imagery. Basemap imagery remains the same in light/dark UI themes; the toolbar and its menu follow the active theme.
 
 ## Coordinate model
 
@@ -37,3 +37,5 @@ Unused requests are cancelled. Hidden or parked scenes pause loading. Source cha
 - `ui/imagery/TwinImageryControls.tsx`: imagery controls, status and attribution.
 
 The detailed task plan and acceptance criteria are in `agents/babylon-imagery-streaming-plan.md`.
+
+Mapbox Streets raster endpoint: https://docs.mapbox.com/api/maps/static-tiles/

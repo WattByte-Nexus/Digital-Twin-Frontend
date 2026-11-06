@@ -65,7 +65,7 @@ import { type ScenarioRunRequest } from "./simulation-flow";
 import { PersistentTwinSceneHost } from "./PersistentTwinSceneHost";
 import { TwinScene } from "../scene/TwinScene";
 import type { TwinSceneController } from "../scene/types";
-import { resolveTwinImagerySource } from "../scene/imagery/source";
+import { resolveTwinImagerySource, type TwinBasemap } from "../scene/imagery/source";
 import type { ImageryStatus } from "../scene/imagery/types";
 import { TwinImageryAttribution, TwinImageryControls } from "./imagery/TwinImageryControls";
 import { AssetsView } from "./assets/AssetsView";
@@ -336,22 +336,22 @@ export function DigitalTwinMapWorkspace({
     status: showWeather ? "loading" : "disabled",
   });
   const [engineHealth, setEngineHealth] = useState<EngineHealthLoadState>("checking");
-  const [imagerySource, setImagerySource] = useState(() => resolveTwinImagerySource());
-  const [imageryEnabled, setImageryEnabled] = useState(true);
+  const [basemap, setBasemap] = useState<TwinBasemap>("satellite");
+  const [imagerySource, setImagerySource] = useState(() => resolveTwinImagerySource("satellite"));
   const [imageryRetryGeneration, setImageryRetryGeneration] = useState(0);
   const [imageryStatus, setImageryStatus] = useState<ImageryStatus>({
     phase: "loading", loaded: 0, pending: 0, failed: 0,
   });
   useEffect(() => {
     const refresh = () => {
-      const source = resolveTwinImagerySource();
+      const source = resolveTwinImagerySource(basemap);
       setImagerySource((current) => current?.urlTemplate === source?.urlTemplate ? current : source);
     };
     // Mount may follow the runtime environment provider's initial settings load.
     refresh();
     window.addEventListener("geolibre:runtime-env-change", refresh);
     return () => window.removeEventListener("geolibre:runtime-env-change", refresh);
-  }, []);
+  }, [basemap]);
   const [viewMode, setViewMode] = useState<"3d" | "plan">("3d");
   const [activeThemeMode, setActiveThemeMode] = useState(themeMode);
   const [localRegionId, setLocalRegionId] = useState(
@@ -727,28 +727,13 @@ export function DigitalTwinMapWorkspace({
         viewMode={viewMode}
         onReady={handleSceneReady}
         onError={setSceneError}
-        imagerySource={imageryEnabled ? imagerySource : null}
+        imagerySource={imagerySource}
         onImageryStatus={setImageryStatus}
         imageryRetryGeneration={imageryRetryGeneration}
       />
-      {!sceneError ? (
-        <div className="pointer-events-none absolute inset-x-20 top-4 z-10 flex justify-end">
-          <TwinImageryControls
-            enabled={imageryEnabled}
-            source={imagerySource}
-            status={imageryStatus}
-            theme={activeThemeMode}
-            onEnabledChange={setImageryEnabled}
-            onRetry={() => setImageryRetryGeneration((generation) => generation + 1)}
-            onOpenConfiguration={onOpenExpertWorkspace
-              ? () => requestWorkspaceChange(onOpenExpertWorkspace)
-              : undefined}
-          />
-        </div>
-      ) : null}
-      {imageryEnabled && imagerySource ? (
-        <div className="absolute inset-x-4 bottom-2 z-10 flex justify-start">
-          <TwinImageryAttribution source={imagerySource} />
+      {imagerySource ? (
+        <div className="pointer-events-none absolute inset-x-4 bottom-2 z-10 flex justify-end">
+          <div className="pointer-events-auto"><TwinImageryAttribution source={imagerySource} /></div>
         </div>
       ) : null}
       {sceneError ? (
@@ -896,11 +881,24 @@ export function DigitalTwinMapWorkspace({
               alertsPanelContainer={scenePanelContainer}
               mapToolbar={
                 showLiveSceneChrome ? (
-                  <SceneCameraControls
-                    controller={sceneController}
-                    viewMode={viewMode}
-                    onViewModeChange={changeViewMode}
-                  />
+                  <div className="flex items-center gap-1">
+                    <TwinImageryControls
+                      basemap={basemap}
+                      source={imagerySource}
+                      status={imageryStatus}
+                      theme={activeThemeMode}
+                      onBasemapChange={setBasemap}
+                      onRetry={() => setImageryRetryGeneration(generation => generation + 1)}
+                      onOpenConfiguration={onOpenExpertWorkspace
+                        ? () => requestWorkspaceChange(onOpenExpertWorkspace)
+                        : undefined}
+                    />
+                    <SceneCameraControls
+                      controller={sceneController}
+                      viewMode={viewMode}
+                      onViewModeChange={changeViewMode}
+                    />
+                  </div>
                 ) : undefined
               }
               operator={operator}

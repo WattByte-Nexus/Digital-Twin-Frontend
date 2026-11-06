@@ -69,17 +69,17 @@ async function setImageryToken(page: Page, token: string) {
   }, token);
 }
 
-async function imageryTile(page: Page, solid = false): Promise<Buffer> {
+async function imageryTile(page: Page, solidColor?: string): Promise<Buffer> {
   const encoded = await page.evaluate(uniform => {
     const tile = document.createElement("canvas");
     tile.width = tile.height = 256;
     const context = tile.getContext("2d")!;
     for (const [x, y, color] of [[0, 0, "#ff0000"], [128, 0, "#00ff00"], [0, 128, "#0000ff"], [128, 128, "#ffff00"]] as const) {
-      context.fillStyle = uniform ? "#ff0000" : color;
+      context.fillStyle = uniform ?? color;
       context.fillRect(x, y, 128, 128);
     }
     return tile.toDataURL("image/png").split(",")[1];
-  }, solid);
+  }, solidColor);
   return Buffer.from(encoded, "base64");
 }
 
@@ -158,7 +158,7 @@ test("satellite tiles align with geography and stream through camera changes", a
 for (const view of ["Plan view", "3D view"]) test(`zooming out in ${view} keeps imagery visible while coarser tiles are delayed`, async ({ page }) => {
   await installNativeEngine(page);
   // A uniform tile remains saturated even when old detail is minified.
-  const png = await imageryTile(page, true);
+  const png = await imageryTile(page, "#ff0000");
   let delay = false;
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
@@ -196,7 +196,7 @@ for (const view of ["Plan view", "3D view"]) test(`zooming out in ${view} keeps 
 for (const motion of ["reduce", "no-preference"] as const) test(`wheel zoom stays responsive and does not flash the ground (${motion})`, async ({ page }) => {
   await installNativeEngine(page);
   await page.emulateMedia({ reducedMotion: motion });
-  const png = await imageryTile(page, true);
+  const png = await imageryTile(page, "#ff0000");
   await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ contentType: "image/png", body: png }));
   await page.goto(`/regions/${fixtures.region.region_id}/live`);
   await setImageryToken(page, "imagery-test");
@@ -243,20 +243,73 @@ test("imagery configuration and provider failures recover without replacing the 
   await setImageryToken(page, "");
   await expect(page.getByTestId("imagery-status")).toHaveAttribute("data-phase", "unconfigured");
   await setImageryToken(page, "imagery-test");
-  await page.getByRole("button", { name: "Imagery settings", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Retry imagery", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Map surface", exact: true }).click();
+  await expect(page.getByRole("menuitem", { name: "Retry map", exact: true })).toBeVisible();
   expect(requestCount).toBeLessThanOrEqual(12); // At most two source lifecycles, six in flight each.
   denied = false;
-  await page.getByRole("button", { name: "Retry imagery", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Retry map", exact: true }).click();
   await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
   await expect(canvas).toHaveAttribute("data-imagery-identity", "original");
   await expect(page.getByRole("button", { name: "Zoom in", exact: true })).toBeEnabled();
-  await page.getByRole("switch", { name: "Satellite imagery", exact: true }).uncheck();
+  await page.getByRole("button", { name: "Map surface", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "No basemap", exact: true }).click();
   await expect(page.getByTestId("imagery-status")).toHaveAttribute("data-phase", "disabled");
   await expect(page.getByRole("link", { name: "Mapbox", exact: true })).toHaveCount(0);
-  await page.getByRole("switch", { name: "Satellite imagery", exact: true }).check();
+  await page.getByRole("button", { name: "Map surface", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true }).click();
   await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
   await expect(canvas).toHaveAttribute("data-imagery-identity", "original");
+});
+
+test("Surface toolbar switches satellite and map without moving or replacing the camera", async ({ page }) => {
+  await installNativeEngine(page);
+  const satellite = await imageryTile(page, "#ff0000");
+  const streets = await imageryTile(page, "#0000ff");
+  let mapRequests = 0;
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ contentType: "image/png", body: satellite }));
+  await page.route("https://api.mapbox.com/styles/v1/mapbox/streets-v12/tiles/**", route => {
+    mapRequests++;
+    return route.fulfill({ contentType: "image/png", body: streets });
+  });
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  await setImageryToken(page, "imagery-test");
+  const canvas = page.getByTestId("twin-scene");
+  const toolbar = page.getByRole("navigation", { name: "Map controls", exact: true });
+  const surface = toolbar.getByRole("button", { name: "Map surface", exact: true });
+  await expect(surface).toBeVisible();
+  await expect(page.getByRole("button", { name: "Imagery settings", exact: true })).toHaveCount(0);
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+  await canvas.evaluate(element => { element.dataset.basemapIdentity = "original"; });
+  const camera = await canvas.getAttribute("data-camera-state");
+  await surface.click();
+  await expect(page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true })).toHaveAttribute("aria-checked", "true");
+  await page.getByRole("menuitemradio", { name: "Map", exact: true }).click();
+  await expect.poll(() => mapRequests).toBeGreaterThan(0);
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+  await expect(canvas).toHaveAttribute("data-basemap-identity", "original");
+  await expect(canvas).toHaveAttribute("data-camera-state", camera!);
+  await expect(page.getByRole("link", { name: "© Maxar", exact: true })).toHaveCount(0);
+  const pixel = await canvas.evaluate(async element => {
+    const canvas = element as HTMLCanvasElement;
+    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
+    if (!gl) throw new Error("WebGL unavailable");
+    const sample = new Uint8Array(4);
+    await new Promise<void>(resolve => requestAnimationFrame(() => {
+      gl.readPixels(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample);
+      resolve();
+    }));
+    return [...sample];
+  });
+  expect(pixel[2]).toBeGreaterThan(220);
+  expect(pixel[0]).toBeLessThan(30);
+  await page.setViewportSize({ width: 900, height: 700 });
+  await page.getByRole("button", { name: "Switch to dark mode", exact: true }).click();
+  await surface.click();
+  await expect(page.getByRole("menu")).toHaveClass(/dark/);
+  await page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true }).click();
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+  await expect(page.getByRole("link", { name: "© Maxar", exact: true })).toBeVisible();
+  await expect(canvas).toHaveAttribute("data-basemap-identity", "original");
 });
 
 test("Babylon viewport navigates without loading domain assets or terrain", async ({ page }) => {
