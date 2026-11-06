@@ -12,6 +12,7 @@ import { fetchDigitalTwinRegions } from "../../lib/digital-twin-runs";
 import {
   AccessResolutionError,
   createDevelopmentAccess,
+  DEVELOPMENT_REGION_ID,
   type AuthorizedLocationResolution,
   type DigitalTwinAccessContext,
   loadDigitalTwinAccess,
@@ -172,7 +173,8 @@ function DeniedRoute({ onReturn }: { onReturn?: () => void }) {
 
 /**
  * Prevents every protected workspace hook and canvas from mounting until the
- * trusted application backend has resolved identity and access.
+ * trusted application backend has resolved identity and access. Vite development
+ * uses an immediate local session so the viewport can run without a backend.
  */
 export function DigitalTwinAccessBoundary({ children }: DigitalTwinAccessBoundaryProps) {
   const [retryGeneration, setRetryGeneration] = useState(0);
@@ -187,18 +189,35 @@ export function DigitalTwinAccessBoundary({ children }: DigitalTwinAccessBoundar
 
   useEffect(() => {
     const controller = new AbortController();
+    if (import.meta.env.DEV && import.meta.env.VITE_DIGITAL_TWIN_DEV_ACCESS !== "0") {
+      const developmentAccess = (regions: Parameters<typeof createDevelopmentAccess>[0] = []) =>
+        createDevelopmentAccess(regions, {
+          regionId: import.meta.env.VITE_DIGITAL_TWIN_DEV_REGION_ID,
+          location: currentLocation(),
+        });
+      setBootstrap({ status: "authenticated", access: developmentAccess() });
+      void fetchDigitalTwinRegions(defaultDigitalTwinApiUrl(), { signal: controller.signal }).then(
+        (regions) => {
+          if (controller.signal.aborted) return;
+          const access = developmentAccess(regions);
+          if (currentLocation() === `/regions/${DEVELOPMENT_REGION_ID}/live`) {
+            const landing = resolveLandingLocation(access);
+            if (landing) {
+              window.history.replaceState(null, "", landing);
+              setLocation(landing);
+            }
+          }
+          setBootstrap({ status: "authenticated", access });
+        },
+        () => {
+          // Engine connectivity is shown by the workspace, not the login screen.
+        },
+      );
+      return () => controller.abort();
+    }
     setBootstrap({ status: "loading" });
 
-    const request =
-      import.meta.env.DEV && import.meta.env.VITE_DIGITAL_TWIN_DEV_ACCESS !== "0"
-        ? fetchDigitalTwinRegions(defaultDigitalTwinApiUrl(), {
-            signal: controller.signal,
-          }).then((regions) =>
-            createDevelopmentAccess(regions, {
-              regionId: import.meta.env.VITE_DIGITAL_TWIN_DEV_REGION_ID,
-            }),
-          )
-        : loadDigitalTwinAccess({ endpoint: accessEndpoint(), signal: controller.signal });
+    const request = loadDigitalTwinAccess({ endpoint: accessEndpoint(), signal: controller.signal });
 
     void request.then(
       (access) => {

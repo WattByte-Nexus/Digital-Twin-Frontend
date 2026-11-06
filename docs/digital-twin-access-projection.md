@@ -48,8 +48,11 @@ All protected Engine and application-backend endpoints must still enforce the
 same organization, region, and action policy. The route guard is only the UI
 boundary.
 
-Vite development builds an engineer projection from the regions returned by the
-configured Digital Twin Engine. `VITE_DIGITAL_TWIN_DEV_REGION_ID` may narrow the
-projection to one Engine region; an unknown ID fails access resolution instead of
-inventing a frontend-only region. Set `VITE_DIGITAL_TWIN_DEV_ACCESS=0` to exercise
-the real access endpoint. Production builds never include the development path.
+Vite development opens an engineer session immediately, without a login or a
+working Engine. An empty local viewport is available while the Engine region
+catalog loads. Available regions replace that local workspace when the Engine
+responds. `VITE_DIGITAL_TWIN_DEV_REGION_ID` selects a development region; direct
+region links can also open before its data is available. The local session does
+not create Engine regions or bypass authorization on backend requests.
+Set `VITE_DIGITAL_TWIN_DEV_ACCESS=0` to exercise the real access endpoint.
+Production builds never include the development path.

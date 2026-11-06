@@ -31,10 +31,10 @@ function access(
 }
 
 describe("Digital Twin access resolution", () => {
-  it("lets an empty local deployment reach native administration to create its first region", () => {
-    const initial = createDevelopmentAccess([]);
-    assert.deepEqual(initial.regions, []);
-    assert.equal(resolveLandingLocation(initial), "/admin");
+  it("opens a local viewport without an Engine or identity provider", () => {
+    const initial = createDevelopmentAccess();
+    assert.deepEqual(initial.regions, [{ id: "local-development", name: "Local development" }]);
+    assert.equal(resolveLandingLocation(initial), "/regions/local-development/live");
   });
   it("grants local development access only to regions supplied by the Engine", () => {
     const developmentAccess = createDevelopmentAccess([
@@ -49,15 +49,23 @@ describe("Digital Twin access resolution", () => {
     assert.equal(developmentAccess.mostRecentlyUsedRegionId, "north-grid");
   });
 
-  it("fails local development access when the requested region is absent from the Engine", () => {
-    assert.throws(
-      () =>
-        createDevelopmentAccess(
-          [{ id: "north-grid", name: "North Grid" }],
-          { regionId: "missing-grid" },
-        ),
-      /does not expose region missing-grid/,
-    );
+  it("opens a configured development region before Engine data is available", () => {
+    const access = createDevelopmentAccess([], { regionId: "north-grid" });
+    assert.equal(resolveLandingLocation(access), "/regions/north-grid/live");
+  });
+
+  it("keeps development deep links usable while offline", () => {
+    const location = "/regions/south%2Fgrid/scenarios";
+    const access = createDevelopmentAccess([], { location });
+    assert.equal(resolveAuthorizedLocation(access, location).kind, "allowed");
+  });
+
+  it("replaces the empty development workspace with discovered Engine regions", () => {
+    const access = createDevelopmentAccess([{ id: "north-grid", name: "North Grid" }], {
+      location: "/regions/local-development/live",
+    });
+    assert.deepEqual(access.regions, [{ id: "north-grid", name: "North Grid" }]);
+    assert.equal(resolveLandingLocation(access), "/regions/north-grid/live");
   });
 
   it("resolves deployment endpoints from the app base instead of a deep-link route", () => {

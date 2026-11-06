@@ -35,22 +35,27 @@ export interface DigitalTwinAccessContext {
 
 interface DevelopmentAccessOptions {
   regionId?: string;
+  location?: string;
 }
 
+export const DEVELOPMENT_REGION_ID = "local-development";
+
 export function createDevelopmentAccess(
-  engineRegions: readonly AuthorizedRegion[],
+  engineRegions: readonly AuthorizedRegion[] = [],
   options: DevelopmentAccessOptions = {},
 ): DigitalTwinAccessContext {
-  const regionId = options.regionId?.trim();
-  const regions = regionId
-    ? engineRegions.filter((region) => region.id === regionId)
+  const routeRegion = parseRegionRoute(new URL(options.location || "/", "https://digital-twin.invalid").pathname)?.regionId;
+  const configuredRegionId = options.regionId?.trim();
+  const regionId = configuredRegionId || (routeRegion !== DEVELOPMENT_REGION_ID ? routeRegion : undefined);
+  const regions = configuredRegionId
+    ? engineRegions.filter((region) => region.id === configuredRegionId)
     : [...engineRegions];
-  if (regions.length === 0 && regionId) {
-    throw new Error(
-      regionId
-        ? `The Digital Twin Engine does not expose region ${regionId}.`
-        : "The Digital Twin Engine does not expose any regions.",
-    );
+  if (regionId && !regions.some((region) => region.id === regionId)) {
+    regions.push({ id: regionId, name: regionId });
+  }
+  if (regions.length === 0) {
+    // An empty development viewport is a local workspace, not Engine data.
+    regions.push({ id: DEVELOPMENT_REGION_ID, name: "Local development" });
   }
 
   return {
@@ -60,7 +65,7 @@ export function createDevelopmentAccess(
     roles: ["engineer"],
     capabilities: ["digital-twin", "expert-gis", "administration"],
     regions,
-    mostRecentlyUsedRegionId: regions[0]?.id ?? null,
+    mostRecentlyUsedRegionId: regionId ?? regions[0]?.id ?? null,
     savedStartLocation: "digital-twin",
   };
 }
