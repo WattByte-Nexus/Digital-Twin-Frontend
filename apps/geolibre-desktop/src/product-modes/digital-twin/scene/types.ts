@@ -1,6 +1,11 @@
 export interface TwinCoordinate { longitude: number; latitude: number; elevation?: number }
 export interface TwinBounds { west: number; south: number; east: number; north: number }
 
+export interface TwinSceneSelection {
+  id: import("./object-position").TwinSceneObjectId;
+  importedPoint: TwinCoordinate;
+}
+
 /** Camera and lifecycle actions owned by the digital twin viewport. */
 export interface TwinSceneController {
   focusBounds(bounds: TwinBounds): void;
@@ -19,6 +24,18 @@ export interface TwinSceneProps {
   bounds?: TwinBounds;
   theme: "light" | "dark";
   viewMode: "3d" | "plan";
+  networkAssets?: readonly import("./assets/network-geometry").TwinNetworkAsset[];
+  objectOffsets?: ReadonlyMap<import("./object-position").TwinSceneObjectId, import("./object-position").TwinSceneOffset>;
+  selectedObject?: TwinSceneSelection | null;
+  moveSelectedObject?: boolean;
+  onObjectSelect?(selection: TwinSceneSelection | null): void;
+  onObjectMove?(id: import("./object-position").TwinSceneObjectId, offset: import("./object-position").TwinSceneOffset): void;
+  onObjectMoveCancel?(): void;
+  surveyVisibility?: import("@geolibre/ui").DigitalTwinSurveyVisibility;
+  pointCloudDataset?: import("../../../lib/digital-twin-point-cloud").DigitalTwinReadyPointCloudDataset | null;
+  pointCloudRetryGeneration?: number;
+  onPointCloudStatus?(status: import("./point-cloud/point-cloud-layer").PointCloudStatus): void;
+  assetPhase?: "unassigned" | "loading" | "ready" | "error";
   onReady(controller: TwinSceneController | null): void;
   onError(error: Error): void;
   imagerySource?: ImagerySource | null;

@@ -16,6 +16,8 @@ interface DigitalTwinPointCloudDatasetBase {
   format: "3d-tiles-point-cloud";
   bounds: [number, number, number, number];
   boundsCrs: "EPSG:4326";
+  positionCrs: "EPSG:4978";
+  sceneScale: { linearUnit: "meter"; metersPerUnit: 1 };
   attributes: string[];
   version: string;
   attribution: string;
@@ -100,6 +102,13 @@ function resolveTilesetUrl(apiUrl: string, value: unknown): string {
   throw new Error("Digital Twin point-cloud response has an invalid tileset_url.");
 }
 
+function validateSpatialContract(value: Record<string, unknown>): void {
+  if (value.position_crs !== "EPSG:4978") throw new Error("Digital Twin point-cloud response has an unsupported position_crs.");
+  if (!isRecord(value.scene_scale) || value.scene_scale.linear_unit !== "meter" || value.scene_scale.meters_per_unit !== 1) {
+    throw new Error("Digital Twin point-cloud response requires one meter per scene unit.");
+  }
+}
+
 function parseReadyDataset(
   value: unknown,
   apiUrl: string,
@@ -115,6 +124,7 @@ function parseReadyDataset(
   if (regionId !== expectedRegionId) {
     throw new Error("Digital Twin point-cloud response belongs to a different region.");
   }
+  validateSpatialContract(value);
   if (value.bounds_crs !== "EPSG:4326") {
     throw new Error("Digital Twin point-cloud response has an unsupported bounds_crs.");
   }
@@ -143,6 +153,8 @@ function parseReadyDataset(
     tilesetUrl: resolveTilesetUrl(apiUrl, value.tileset_url),
     bounds: parseBounds(value.bounds),
     boundsCrs: "EPSG:4326",
+    positionCrs: "EPSG:4978",
+    sceneScale: { linearUnit: "meter", metersPerUnit: 1 },
     pointCount: requiredCount(value.point_count, "point_count"),
     sourcePointCount: requiredCount(value.source_point_count, "source_point_count"),
     minimumSpacingMeters,
@@ -172,6 +184,7 @@ function parseUnavailableDataset(
   if (regionId !== expectedRegionId) {
     throw new Error("Digital Twin point-cloud response belongs to a different region.");
   }
+  validateSpatialContract(value);
   if (value.bounds_crs !== "EPSG:4326") {
     throw new Error("Digital Twin point-cloud response has an unsupported bounds_crs.");
   }
@@ -199,6 +212,8 @@ function parseUnavailableDataset(
     tilesetUrl: null,
     bounds: parseBounds(value.bounds),
     boundsCrs: "EPSG:4326",
+    positionCrs: "EPSG:4978",
+    sceneScale: { linearUnit: "meter", metersPerUnit: 1 },
     pointCount: null,
     sourcePointCount: null,
     minimumSpacingMeters: null,
@@ -297,4 +312,30 @@ export async function submitDigitalTwinSurvey(apiUrl: string, regionId: string, 
 /** An old ready descriptor can never complete a newly accepted version. */
 export function digitalTwinSurveyBuild(dataset: DigitalTwinPointCloudDataset, acceptedVersion: string): DigitalTwinPointCloudBuild | null {
   return dataset.latestBuild.version === acceptedVersion ? dataset.latestBuild : null;
+}
+
+/** Keep immutable render descriptors stable while latest-build progress changes. */
+export function stableReadyPointCloudDataset(previous: DigitalTwinReadyPointCloudDataset | null, result: DigitalTwinPointCloudResult): DigitalTwinReadyPointCloudDataset | null {
+  if (result.status !== "ready") return null;
+  const next = result.dataset;
+  if (previous && previous.datasetId === next.datasetId && previous.regionId === next.regionId && previous.version === next.version && previous.tilesetUrl === next.tilesetUrl) return previous;
+  return next;
+}
+
+/** Serialized polling schedules the next request only after the previous settles. */
+export function observeDigitalTwinPointCloud(apiUrl: string, regionId: string, onResult: (result: DigitalTwinPointCloudResult) => void, onError: (error: Error) => void, options: { fetchImpl?: FetchLike; intervalMs?: number } = {}): () => void {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const refresh = async () => {
+    try {
+      const result = await fetchActiveDigitalTwinPointCloud(apiUrl, regionId, { fetchImpl: options.fetchImpl, signal: controller.signal });
+      if (!controller.signal.aborted) onResult(result);
+    } catch (cause) {
+      if (!controller.signal.aborted) onError(cause instanceof Error ? cause : new Error("Survey catalog could not load."));
+    } finally {
+      if (!controller.signal.aborted) timer = setTimeout(refresh, options.intervalMs ?? 10_000);
+    }
+  };
+  void refresh();
+  return () => { controller.abort(); clearTimeout(timer); };
 }

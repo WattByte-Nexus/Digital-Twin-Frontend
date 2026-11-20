@@ -5,7 +5,10 @@ import { Scene } from "@babylonjs/core/scene";
 import { Camera } from "@babylonjs/core/Cameras/camera";
 import { createTerrain } from "./terrain/terrain";
 import { createTwinCamera } from "./camera";
-import { createReferenceGrid } from "./reference-grid";
+import { createReferenceGrid, tokenColor } from "./reference-grid";
+import { createPointCloudLayer } from "./point-cloud/point-cloud-layer";
+import { createNetworkLayer } from "./assets/network-layer";
+import { EMPTY_NETWORK_ASSETS } from "./assets/network-geometry";
 import { createTwinSky } from "./sky";
 import type { TwinSceneProps } from "./types";
 import { createImageryLayer } from "./imagery/imagery-layer";
@@ -13,10 +16,17 @@ import { DEFAULT_TWIN_VIEW_LOCATION } from "./imagery/source";
 import type { ImageryStatus } from "./imagery/types";
 import { DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS } from "@geolibre/ui";
 import { createReferenceLayer } from "./reference/reference-layer";
+import { createObjectInteractions } from "./object-interactions";
+import { EMPTY_SCENE_OFFSETS, IMPORTED_POSITION } from "./object-position";
+
+const DEFAULT_SURVEY_VISIBILITY = { pointCloud: true, trees: true, poles: true, lines: true };
 
 /** Persistent Babylon viewport. React owns UI; Babylon owns the canvas and camera. */
 export function TwinScene({
   regionId, bounds, theme, viewMode, onReady, onError,
+  networkAssets = EMPTY_NETWORK_ASSETS, assetPhase = "unassigned",
+  surveyVisibility = DEFAULT_SURVEY_VISIBILITY, pointCloudDataset = null, pointCloudRetryGeneration = 0, onPointCloudStatus,
+  objectOffsets = EMPTY_SCENE_OFFSETS, selectedObject = null, moveSelectedObject = false, onObjectSelect, onObjectMove, onObjectMoveCancel,
   imagerySource = null, onImageryStatus, imageryRetryGeneration = 0,
   basemap = "satellite", referenceSource = null, referenceSettings = DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS,
   referenceRetryGeneration = 0, onReferenceStatus,
@@ -25,10 +35,20 @@ export function TwinScene({
   className = "",
 }: TwinSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const callbacks = useRef({ onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus });
-  callbacks.current = { onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus };
+  const callbacks = useRef({ onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus });
+  callbacks.current = { onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus };
   const referenceStyle = useRef({ settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark" });
   referenceStyle.current = { settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark" };
+  const surveyVisibilityRef = useRef(surveyVisibility);
+  surveyVisibilityRef.current = surveyVisibility;
+  const interactionOptions = useRef({
+    offsets: objectOffsets, selection: selectedObject, moving: moveSelectedObject,
+    visibility: surveyVisibility, onObjectSelect, onObjectMove, onObjectMoveCancel,
+  });
+  interactionOptions.current = {
+    offsets: objectOffsets, selection: selectedObject, moving: moveSelectedObject,
+    visibility: surveyVisibility, onObjectSelect, onObjectMove, onObjectMoveCancel,
+  };
   const west = bounds?.west;
   const south = bounds?.south;
   const east = bounds?.east;
@@ -36,10 +56,15 @@ export function TwinScene({
   const runtimeRef = useRef<{
     scene: Scene;
     active: boolean;
+    imageryVisible: boolean;
+    pointCloudVisible: boolean;
     terrain: ReturnType<typeof createTerrain> | null;
     physics: ReturnType<typeof import("./physics-test").createPhysicsTest> | null;
     imagery: ReturnType<typeof createImageryLayer> | null;
     references: ReturnType<typeof createReferenceLayer> | null;
+    pointCloud: ReturnType<typeof createPointCloudLayer> | null;
+    network: ReturnType<typeof createNetworkLayer>;
+    objectInteractions: ReturnType<typeof createObjectInteractions>;
     navigation: ReturnType<typeof createTwinCamera>;
     grid: ReturnType<typeof createReferenceGrid>;
   } | null>(null);
@@ -93,6 +118,8 @@ export function TwinScene({
           runtimeRef.current.imagery?.setActive(visible);
           runtimeRef.current.terrain?.setActive(visible);
           runtimeRef.current.references?.setActive(visible);
+          runtimeRef.current.pointCloud?.setActive(visible);
+          runtimeRef.current.objectInteractions.setActive(visible);
         }
         if (visible) {
           currentEngine.resize();
@@ -102,12 +129,17 @@ export function TwinScene({
       }
       const sky = createTwinSky(scene, navigation.camera);
       const grid = createReferenceGrid(scene, navigation.camera);
+      const network = createNetworkLayer(scene, navigation);
+      const objectInteractions = createObjectInteractions(canvas, scene, navigation, network,
+        () => runtimeRef.current?.pointCloud ?? null, () => interactionOptions.current);
       navigation.controller.focusLocation(DEFAULT_TWIN_VIEW_LOCATION);
-      runtimeRef.current = { scene, navigation, grid, imagery: null, references: null, physics: null, terrain: null, active: true };
+      runtimeRef.current = { scene, navigation, grid, network, objectInteractions, pointCloud: null, imagery: null, references: null, physics: null, terrain: null, active: true, imageryVisible: false, pointCloudVisible: false };
       const imageryObserver = scene.onBeforeRenderObservable.add(() => {
         runtimeRef.current?.terrain?.update();
         runtimeRef.current?.imagery?.update();
         runtimeRef.current?.references?.update();
+        runtimeRef.current?.network.update();
+        runtimeRef.current?.pointCloud?.update();
       });
       grid.updateTheme(canvas);
       const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -136,6 +168,9 @@ export function TwinScene({
         runtimeRef.current?.terrain?.dispose();
         runtimeRef.current?.imagery?.dispose();
         runtimeRef.current?.references?.dispose();
+        objectInteractions.dispose();
+        runtimeRef.current?.network.dispose();
+        runtimeRef.current?.pointCloud?.dispose();
         currentScene.onBeforeRenderObservable.remove(imageryObserver);
         runtimeRef.current = null;
         observer.disconnect();
@@ -185,6 +220,53 @@ export function TwinScene({
   }, [regionId, west, south, east, north]);
 
   useEffect(() => {
+    runtimeRef.current?.network.setAssets(networkAssets);
+  }, [networkAssets]);
+
+  useEffect(() => {
+    const runtime = runtimeRef.current;
+    if (!runtime) return;
+    const publish = (status: import("./point-cloud/point-cloud-layer").PointCloudStatus) => {
+      if (canvasRef.current) canvasRef.current.dataset.pointCloudState = JSON.stringify(status);
+      runtime.pointCloudVisible = status.loaded > 0 && status.phase !== "disabled";
+      runtime.grid.setImageryVisible(runtime.imageryVisible || runtime.pointCloudVisible);
+      callbacks.current.onPointCloudStatus?.(status);
+    };
+    if (!pointCloudDataset) {
+      publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0, residentBytes: 0, residentPoints: 0 });
+      return;
+    }
+    const layer = createPointCloudLayer(runtime.scene, runtime.navigation, pointCloudDataset, publish);
+    runtime.pointCloud = layer;
+    layer.setOffset(interactionOptions.current.offsets.get("survey") ?? IMPORTED_POSITION);
+    layer.setVisible(surveyVisibilityRef.current.pointCloud);
+    layer.setActive(runtime.active);
+    layer.update();
+    return () => {
+      layer.dispose();
+      if (runtime.pointCloud === layer) {
+        runtime.pointCloud = null;
+        runtime.pointCloudVisible = false;
+        if (runtimeRef.current === runtime) runtime.grid.setImageryVisible(runtime.imageryVisible);
+      }
+    };
+  }, [pointCloudDataset]);
+
+  useEffect(() => {
+    runtimeRef.current?.network.setOffsets(objectOffsets);
+    runtimeRef.current?.pointCloud?.setOffset(objectOffsets.get("survey") ?? IMPORTED_POSITION);
+  }, [objectOffsets]);
+
+  useEffect(() => {
+    runtimeRef.current?.network.setVisibility(surveyVisibility);
+    runtimeRef.current?.pointCloud?.setVisible(surveyVisibility.pointCloud);
+  }, [surveyVisibility]);
+
+  useEffect(() => {
+    if (pointCloudRetryGeneration > 0) runtimeRef.current?.pointCloud?.retry();
+  }, [pointCloudRetryGeneration]);
+
+  useEffect(() => {
     const runtime = runtimeRef.current;
     if (!runtime) return;
     const publish = (status: ImageryStatus) => {
@@ -221,10 +303,9 @@ export function TwinScene({
       if (canvasRef.current) canvasRef.current.dataset.imageryState = JSON.stringify({
         phase: status.phase, loaded: status.loaded, pending: status.pending, failed: status.failed,
       });
-      runtime.grid.setImageryVisible(
-        status.phase !== "disabled" && status.phase !== "unsupported"
-        && !(status.phase === "error" && status.loaded === 0),
-      );
+      runtime.imageryVisible = status.phase !== "disabled" && status.phase !== "unsupported"
+        && !(status.phase === "error" && status.loaded === 0);
+      runtime.grid.setImageryVisible(runtime.imageryVisible || runtime.pointCloudVisible);
       callbacks.current.onImageryStatus?.(status);
     };
     if (basemap === "map") return;
@@ -240,7 +321,8 @@ export function TwinScene({
       // The engine cleanup may have disposed this layer first; disposal is idempotent.
       imagery.dispose();
       if (runtime.imagery === imagery) runtime.imagery = null;
-      if (runtimeRef.current === runtime) runtime.grid.setImageryVisible(false);
+      runtime.imageryVisible = false;
+      if (runtimeRef.current === runtime) runtime.grid.setImageryVisible(runtime.pointCloudVisible);
     };
   }, [imagerySource, terrainEnabled, basemap]);
 
@@ -253,7 +335,8 @@ export function TwinScene({
       if (basemap === "map") {
         if (canvasRef.current) canvasRef.current.dataset.imageryState = JSON.stringify(status);
         callbacks.current.onImageryStatus?.(status);
-        runtime.grid.setImageryVisible(status.phase !== "disabled" && status.phase !== "unsupported" && !(status.phase === "error" && !status.loaded));
+        runtime.imageryVisible = status.phase !== "disabled" && status.phase !== "unsupported" && !(status.phase === "error" && !status.loaded);
+        runtime.grid.setImageryVisible(runtime.imageryVisible || runtime.pointCloudVisible);
       }
     };
     if (!referenceSource || basemap === "none") { publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0 }); return; }
@@ -330,13 +413,18 @@ export function TwinScene({
   useEffect(() => {
     if (canvasRef.current) runtimeRef.current?.grid.updateTheme(canvasRef.current);
     runtimeRef.current?.physics?.updateTheme();
+    if (canvasRef.current) runtimeRef.current?.network.setColors(
+      tokenColor(canvasRef.current, "--primary"), tokenColor(canvasRef.current, "--chart-1"), tokenColor(canvasRef.current, "--chart-2"),
+    );
+    if (canvasRef.current) runtimeRef.current?.objectInteractions.setColor(tokenColor(canvasRef.current, "--primary"));
   }, [theme]);
 
   return <canvas
     ref={canvasRef}
     data-testid="twin-scene"
+    data-network-state={JSON.stringify({ phase: assetPhase, visibility: surveyVisibility, trees: networkAssets.filter(asset => asset.kind === "tree").length, poles: networkAssets.filter(asset => asset.kind === "power_pole").length, lines: networkAssets.filter(asset => asset.kind === "power_line").length })}
     tabIndex={0}
-    aria-label="Digital twin scene. Drag empty space to pan; right-drag or Ctrl-drag to rotate and tilt; scroll or double-click to zoom. Arrow keys pan, Shift and arrows orbit, plus and minus zoom, N resets north."
+    aria-label="Digital twin scene. Select an object to inspect it. Drag empty space to pan; right-drag or Ctrl-drag to rotate and tilt; scroll or double-click to zoom. Arrow keys pan, Shift and arrows orbit, plus and minus zoom, N resets north."
     className={`block h-full w-full touch-none bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${theme === "dark" ? "dark" : "theme-light"} ${className}`}
   />;
 }

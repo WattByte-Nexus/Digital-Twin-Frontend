@@ -2,6 +2,7 @@ import { expect, test, type Page } from "./test";
 import fixtures from "../tests/fixtures/digital-twin-engine.api-fixtures.json";
 import { pointToTileFraction } from "@mapbox/tilebelt";
 import referenceFixture from "../tests/fixtures/twin-reference-tile.json";
+import networkFixture from "../tests/fixtures/twin-network-assets.json";
 
 /** These response examples are exported from the Engine's current Pydantic models. */
 async function installNativeEngine(page: Page, options: { denyAccess?: boolean; failFirstRun?: boolean } = {}) {
@@ -34,7 +35,8 @@ async function installNativeEngine(page: Page, options: { denyAccess?: boolean; 
     else if (path === regionPath) json = fixtures.region;
     else if (path === `${regionPath}/readiness`) json = { ...fixtures.region_readiness, region_id: fixtures.region.region_id, ready_to_simulate: true, configured: true, grid_hydrated: true, reason_codes: [] };
     else if (path === `${regionPath}/weather-datasets`) json = fixtures.weather_page;
-    else if (path.endsWith("/map-layers") || path.endsWith("/station-observations") || path.endsWith("/point-cloud-datasets")) json = { items: [] };
+    else if (path.endsWith("/point-cloud-datasets")) json = { items: [], active_dataset_id: null };
+    else if (path.endsWith("/map-layers") || path.endsWith("/station-observations")) json = { items: [] };
     else if (path.endsWith("/assets")) json = [];
     else if (path.endsWith("/assets.geojson") || path.endsWith("result.geojson")) json = { type: "FeatureCollection", features: [] };
     else if (path === "/data-sources") json = [];
@@ -408,13 +410,126 @@ test("map reset works without region bounds and preserves plan view", async ({ p
   }
 });
 
-test("Babylon viewport restores map gestures without loading domain assets", async ({ page }) => {
+test("regional poles and lines render, refresh, survive errors and clear on empty catalogs", async ({ page }) => {
+  await installNativeEngine(page);
+  const dem = await imageryTile(page, "rgb(134, 164, 0)"); // 1700 metres, matching surveyed pole bases.
+  const imagery = await imageryTile(page, "#707070");
+  await page.route("https://s3.amazonaws.com/elevation-tiles-prod/**", route => route.fulfill({ contentType: "image/png", body: dem }));
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ contentType: "image/png", body: imagery }));
+  let response: "assets" | "empty" | "error" = "assets";
+  let requests = 0;
+  await page.route("**/api/v1/regions/golden-co/assets", route => {
+    requests++;
+    return route.fulfill(response === "error" ? { status: 503, json: { detail: "Temporary outage" } } : { json: response === "assets" ? networkFixture : [] });
+  });
+  const errors: string[] = [];
+  page.on("pageerror", error => errors.push(error.message));
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  await setImageryToken(page, "imagery-test");
+  const canvas = page.getByTestId("twin-scene");
+  const state = () => canvas.evaluate(element => JSON.parse(element.dataset.networkState!));
+  await expect.poll(state).toEqual(expect.objectContaining({ phase: "ready", poles: 2, lines: 2 }));
+  await canvas.focus();
+  while (JSON.parse(await canvas.getAttribute("data-camera-state") ?? "{}").radius > 130) await page.keyboard.press("+");
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-terrain-state") ?? "{}").phase).toBe("ready");
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+  const camera = await canvas.getAttribute("data-camera-state");
+  const withAssets = await canvas.screenshot();
+  await page.screenshot({ path: "/tmp/babylon-network-assets.png", animations: "disabled" });
+  const refresh = async () => {
+    const before = requests;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await expect.poll(() => requests).toBeGreaterThan(before);
+  };
+  response = "error";
+  await refresh();
+  await expect.poll(state).toEqual(expect.objectContaining({ phase: "error", poles: 2, lines: 2 }));
+  await expect(page.getByRole("button", { name: /Asset refresh failed/ })).toBeVisible();
+  response = "empty";
+  await refresh();
+  await expect.poll(state).toEqual(expect.objectContaining({ phase: "ready", poles: 0, lines: 0 }));
+  const withoutAssets = await canvas.screenshot();
+  const changedPixels = await page.evaluate(async encoded => {
+    const images = await Promise.all(encoded.map(async data => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const buffer = document.createElement("canvas");
+      buffer.width = image.width; buffer.height = image.height;
+      const context = buffer.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, image.width, image.height);
+    }));
+    const [a, b] = images;
+    let changed = 0;
+    for (let y = 100; y < a.height - 100; y++) for (let x = 100; x < a.width - 100; x++) {
+      const i = (y * a.width + x) * 4;
+      if ([0, 1, 2].some(channel => Math.abs(a.data[i + channel] - b.data[i + channel]) > 40)) changed++;
+    }
+    return changed;
+  }, [withAssets.toString("base64"), withoutAssets.toString("base64")]);
+  expect(changedPixels, "API assets must draw real geometry, not only report counters").toBeGreaterThan(100);
+  response = "assets";
+  await refresh();
+  await expect.poll(state).toEqual(expect.objectContaining({ phase: "ready", poles: 2, lines: 2 }));
+  await expect(canvas).toHaveAttribute("data-camera-state", camera!);
+  await page.getByRole("button", { name: "Plan view", exact: true }).click();
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-camera-state") ?? "{}").mode).toBe("plan");
+  await page.getByRole("button", { name: "Switch to dark mode", exact: true }).click();
+  await expect(canvas).toHaveClass(/dark/);
+  await expect.poll(state).toEqual(expect.objectContaining({ phase: "ready", poles: 2, lines: 2 }));
+  expect(errors).toEqual([]);
+});
+
+test("switching regions clears network geometry and ignores a late previous-region response", async ({ page }) => {
+  await installNativeEngine(page);
+  const other = { ...fixtures.region, region_id: "empty-region", name: "Empty region" };
+  await page.route("**/api/digital-twin/access", route => route.fulfill({ json: {
+    subject_id: "test-operator", display_name: "Test operator", organization: { id: "test", name: "Test operations" },
+    roles: ["administrator"], capabilities: ["digital-twin", "administration"],
+    regions: [fixtures.region, other].map(region => ({ id: region.region_id, name: region.name })),
+    most_recently_used_region_id: fixtures.region.region_id, saved_start_location: "digital-twin",
+  } }));
+  await page.route(/\/api\/v1\/regions(?:\?|$)/, route => route.fulfill({ json: { items: [fixtures.region, other], next_cursor: null } }));
+  let oldRequests = 0;
+  let releaseOld: (() => void) | undefined;
+  let oldFinished = false;
+  await page.route("**/api/v1/regions/golden-co/assets", async route => {
+    oldRequests++;
+    if (oldRequests > 1) await new Promise<void>(resolve => { releaseOld = resolve; });
+    await route.fulfill({ json: networkFixture }).catch(() => {}); // The cancelled fetch may already be gone.
+    if (oldRequests > 1) oldFinished = true;
+  });
+  let releaseNew: (() => void) | undefined;
+  await page.route("**/api/v1/regions/empty-region/assets", async route => {
+    await new Promise<void>(resolve => { releaseNew = resolve; });
+    await route.fulfill({ json: [] });
+  });
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  const canvas = page.getByTestId("twin-scene");
+  const state = () => canvas.evaluate(element => JSON.parse(element.dataset.networkState!));
+  await expect.poll(state).toEqual(expect.objectContaining({ phase: "ready", poles: 2, lines: 2 }));
+  await canvas.evaluate(element => { element.dataset.assetPersistence = "original"; });
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect.poll(() => Boolean(releaseOld)).toBe(true);
+  await page.getByRole("button", { name: /Change assigned region/ }).click();
+  await page.getByRole("menuitemradio", { name: /Empty region/ }).click();
+  await expect.poll(state).toEqual(expect.objectContaining({ phase: "loading", poles: 0, lines: 0 }));
+  await expect.poll(() => Boolean(releaseNew)).toBe(true);
+  releaseOld!();
+  await expect.poll(() => oldFinished).toBe(true);
+  releaseNew!();
+  await expect.poll(state).toEqual(expect.objectContaining({ phase: "ready", poles: 0, lines: 0 }));
+  await expect(canvas).toHaveAttribute("data-asset-persistence", "original");
+});
+
+test("Babylon viewport restores map gestures without requesting unpublished point tiles", async ({ page }) => {
   await installNativeEngine(page);
   const forbiddenRequests: string[] = [];
   const errors: string[] = [];
   page.on("request", (request) => {
     const url = request.url();
-    if (/\/api\/v1\/.*\/(?:assets(?:\.geojson)?|point-cloud-datasets|map-layers)(?:[/?]|$)|tileset\.json|\.pnts(?:\?|$)|tiles\.mapterhorn\.com/.test(url)) forbiddenRequests.push(url);
+    if (/\/api\/v1\/.*\/(?:assets\.geojson|map-layers)(?:[/?]|$)|tileset\.json|\.pnts(?:\?|$)|tiles\.mapterhorn\.com/.test(url)) forbiddenRequests.push(url);
   });
   page.on("pageerror", error => errors.push(error.message));
   await page.goto(`/regions/${fixtures.region.region_id}/live`);
@@ -600,9 +715,12 @@ test("terrain failures remain bounded and retry without replacing satellite imag
   const dem = await imageryTile(page, "rgb(132, 0, 0)");
   const imagery = await imageryTile(page, "#607050");
   let fail = true;
-  let requests = 0;
+  const failedRequests = new Map<string, number>();
   await page.route("https://s3.amazonaws.com/elevation-tiles-prod/**", route => {
-    requests++;
+    if (fail) {
+      const url = route.request().url();
+      failedRequests.set(url, (failedRequests.get(url) ?? 0) + 1);
+    }
     return route.fulfill(fail ? { status: 503 } : { status: 200, contentType: "image/png", body: dem });
   });
   await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ status: 200, contentType: "image/png", body: imagery }));
@@ -611,7 +729,16 @@ test("terrain failures remain bounded and retry without replacing satellite imag
   const canvas = page.getByTestId("twin-scene");
   const terrain = async () => JSON.parse(await canvas.getAttribute("data-terrain-state") ?? "{}");
   await expect.poll(async () => (await terrain()).phase).toBe("error");
-  expect(requests).toBeLessThanOrEqual(8);
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-camera-state") ?? "{}").target.longitude).toBe(-105.25);
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-camera-state") ?? "{}").target.latitude).toBe(39.75);
+  await expect.poll(async () => (await terrain()).pending).toBe(0);
+  // Region discovery may change the initial camera frontier. Bound retries per
+  // failed tile, rather than counting distinct tiles across those two views.
+  expect(failedRequests.size).toBeGreaterThan(0);
+  for (const [url, count] of failedRequests) expect(count, `failed tile retried automatically: ${url}`).toBe(1);
+  const before = [...failedRequests];
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  expect([...failedRequests]).toEqual(before);
   await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
   fail = false;
   await page.getByRole("button", { name: "Map surface" }).click();

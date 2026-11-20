@@ -1,0 +1,212 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
+import { Scene } from "@babylonjs/core/scene";
+import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Ray } from "@babylonjs/core/Culling/ray";
+import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
+import fixtures from "./fixtures/twin-network-assets.json";
+import { fetchDigitalTwinAssets } from "../apps/geolibre-desktop/src/lib/digital-twin-assets";
+import { createTwinCamera } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
+import { conductorPaths, networkPoint, selectTwinNetworkAssets } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-geometry";
+import { createNetworkLayer } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-layer";
+import { assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, setSceneOffset } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/object-position";
+
+async function fixture() {
+  const assets = selectTwinNetworkAssets(await fetchDigitalTwinAssets("http://engine.test", "golden-co", {
+    fetchImpl: async () => Response.json(fixtures),
+  }), "golden-co");
+  const engine = new NullEngine();
+  const scene = new Scene(engine);
+  const navigation = createTwinCamera(scene, { resize() {}, setActive() {} });
+  navigation.controller.focusLocation({ longitude: -105.25, latitude: 39.75, elevation: 1700 });
+  const baseline = { meshes: scene.meshes.length, materials: scene.materials.length, geometries: scene.geometries.length };
+  const layer = createNetworkLayer(scene, navigation);
+  return { assets, engine, scene, navigation, baseline, layer,
+    dispose() { layer.dispose(); navigation.dispose(); scene.dispose(); engine.dispose(); } };
+}
+
+test("API poles and conductor paths retain surveyed elevations, dimensions, lean and alignment", async () => {
+  const f = await fixture();
+  try {
+    f.layer.setAssets(f.assets);
+    const poles = f.assets.filter(asset => asset.kind === "power_pole");
+    for (const asset of poles) {
+      const mesh = f.scene.getMeshByName(`network-pole:${asset.assetId}`)!;
+      const matrix = mesh.computeWorldMatrix(true);
+      assert.ok(Vector3.Distance(Vector3.TransformCoordinates(new Vector3(0, -0.5, 0), matrix), networkPoint(f.navigation.getFrame(), asset.base)) < 1e-5);
+      assert.ok(Vector3.Distance(Vector3.TransformCoordinates(new Vector3(0, 0.5, 0), matrix), networkPoint(f.navigation.getFrame(), asset.top)) < 1e-5);
+      assert.equal(mesh.scaling.x, asset.radiusM);
+      assert.equal(mesh.scaling.z, asset.radiusM);
+    }
+    const lines = f.scene.getMeshByName("network-conductors")!;
+    const positions = lines.getVerticesData(VertexBuffer.PositionKind)!;
+    assert.equal(positions.length, 15, "two endpoints plus the complete three-point measured fragment");
+    assert.equal(positions[1], 12);
+    assert.equal(positions[4], 14);
+    assert.equal(positions[10], 8, "measured sag must survive instead of a fabricated curve");
+    // Ordinary camera movement and streaming terrain do not alter absolute survey elevations.
+    f.navigation.setSurfaceHeight(() => 1705);
+    f.navigation.handleKey({ key: "ArrowRight", preventDefault() {} } as KeyboardEvent);
+    f.layer.update();
+    assert.equal(f.scene.getMeshByName("network-conductors"), lines);
+    assert.deepEqual(lines.getVerticesData(VertexBuffer.PositionKind), positions);
+  } finally { f.dispose(); }
+});
+
+test("conductor bundle offsets are metric and measured fragments are not duplicated", async () => {
+  const f = await fixture();
+  try {
+    const asset = f.assets.find(asset => asset.kind === "power_line")!;
+    const bundle = { ...asset, supportIds: null, conductorOffsetsM: [{ lateral: -2, vertical: 1 }, { lateral: 2, vertical: 3 }] };
+    const [a, b] = conductorPaths(f.navigation.getFrame(), bundle);
+    assert.ok(Math.abs(Math.hypot(b[0].x - a[0].x, b[0].z - a[0].z) - 4) < 1e-8);
+    assert.equal(b[0].y - a[0].y, 2);
+    assert.equal(conductorPaths(f.navigation.getFrame(), { ...bundle, measuredPath: asset.coordinates }).length, 1);
+  } finally { f.dispose(); }
+});
+
+test("attached conductors keep interior curve points when the path reaches both supports", async () => {
+  const f = await fixture();
+  try {
+    const span = f.assets.find(asset => asset.kind === "power_line" && asset.supportIds)!;
+    const [west, east] = span.coordinates;
+    const middle = { lon: (west.lon + east.lon) / 2, lat: west.lat, elevationM: 1708 };
+    const [curved] = conductorPaths(f.navigation.getFrame(), { ...span, measuredPath: [west, middle, east] });
+    assert.equal(curved.length, 3);
+    assert.equal(curved[1].y, 8);
+    const [reversed] = conductorPaths(f.navigation.getFrame(), { ...span, measuredPath: [east, middle, west] });
+    assert.deepEqual(reversed, curved.slice().reverse());
+    const [unanchored] = conductorPaths(f.navigation.getFrame(), { ...span, measuredPath: [west, middle] });
+    assert.deepEqual(unanchored, [curved[0], curved[2]]);
+  } finally { f.dispose(); }
+});
+
+test("picking selects a specific conductor and position edits move and restore its own geometry", async () => {
+  const f = await fixture();
+  try {
+    f.layer.setAssets(f.assets);
+    const spanId = assetSceneId("survey-span");
+    const fragmentId = assetSceneId("survey-fragment");
+    const poleId = assetSceneId("survey-pole-west");
+    const lines = f.scene.getMeshByName("network-conductors")!;
+    const point = (x: number, y: number, z: number) => new Vector3(x, y, z);
+    const pick = (x: number, y: number) => f.layer.pick(new Ray(point(x, y, -20), point(0, 0, 1), 40), 0.15)?.id;
+    assert.equal(pick(0, 13), spanId);
+    assert.equal(pick(0, 8), fragmentId);
+
+    const offsets = setSceneOffset(EMPTY_SCENE_OFFSETS, fragmentId, { east: 2, north: 0, up: 10 });
+    const withPole = setSceneOffset(offsets, poleId, { east: 0, north: 3, up: 2 });
+    f.layer.setOffsets(withPole);
+    assert.equal(pick(0, 13), spanId);
+    assert.equal(pick(2, 18), fragmentId);
+    assert.equal(pick(0, 8), undefined);
+    const moved = f.scene.getMeshByName("network-pole:survey-pole-west")!;
+    assert.equal(moved.position.y, 8);
+    assert.equal(moved.position.z > 2.9, true);
+    assert.equal(f.scene.getMeshByName("network-conductors"), lines);
+    const restored = setSceneOffset(withPole, fragmentId, IMPORTED_POSITION);
+    f.layer.setOffsets(restored);
+    assert.equal(pick(0, 8), fragmentId);
+    assert.equal(restored.has(fragmentId), false);
+    assert.equal(moved.position.y, 8);
+    f.layer.setOffsets(EMPTY_SCENE_OFFSETS);
+    assert.equal(moved.position.y, 6);
+    f.layer.setVisibility({ trees: true, poles: true, lines: false });
+    assert.equal(pick(0, 8), undefined);
+  } finally { f.dispose(); }
+});
+
+test("unchanged polls reuse resources; origin rebase preserves geography; replacements and disposal release everything", async () => {
+  const f = await fixture();
+  try {
+    f.layer.setAssets(f.assets);
+    const original = f.scene.getMeshByName("network-conductors");
+    f.layer.setAssets(structuredClone(f.assets));
+    assert.equal(f.scene.getMeshByName("network-conductors"), original);
+    for (let i = 0; i < 10; i++) {
+      f.navigation.controller.focusLocation({ longitude: -105.25 + i * 0.001, latitude: 39.75, elevation: 1700 + i });
+      f.layer.update();
+      const pole = f.assets.find(asset => asset.kind === "power_pole")!;
+      const mesh = f.scene.getMeshByName(`network-pole:${pole.assetId}`)!;
+      const base = Vector3.TransformCoordinates(new Vector3(0, -0.5, 0), mesh.computeWorldMatrix(true));
+      const coordinate = f.navigation.getFrame().toCoordinate(base);
+      assert.ok(Math.abs(coordinate.longitude - pole.base.lon) < 1e-8);
+      assert.ok(Math.abs(coordinate.elevation! - pole.base.elevationM) < 1e-5);
+      assert.equal(f.scene.meshes.length, 5);
+      assert.equal(f.scene.geometries.length, 3);
+      f.layer.setAssets([]);
+      assert.equal(f.scene.meshes.length, 2);
+      f.layer.setAssets(f.assets);
+    }
+    f.layer.dispose();
+    assert.equal(f.scene.meshes.length, f.baseline.meshes);
+    assert.equal(f.scene.materials.length, f.baseline.materials);
+    assert.equal(f.scene.geometries.length, f.baseline.geometries);
+  } finally { f.dispose(); }
+});
+
+test("regional rendering rejects mixed ownership and duplicate asset identities", async () => {
+  const f = await fixture();
+  try {
+    assert.throws(() => selectTwinNetworkAssets(f.assets, "another-region"), /another region/);
+    assert.throws(() => selectTwinNetworkAssets([...f.assets, f.assets[0]], "golden-co"), /duplicate/);
+  } finally { f.dispose(); }
+});
+
+
+test("segmented trees use only measured WGS84/elevation envelopes and shared geometry", async () => {
+  const f = await fixture();
+  try {
+    const tree = { kind: "tree" as const, assetId: "measured-tree", regionId: "golden-co",
+      location: { lon: -105.25, lat: 39.75 }, heightM: 999, canopyRadiusM: 999, species: null,
+      sourceRef: "native-survey", segmentation: { bounds: [-105.2501, 39.7499, 1703, -105.2499, 39.7501, 1718] as [number, number, number, number, number, number], pointCount: 812 } };
+    const unsegmented = { ...tree, assetId: "inventory-only", segmentation: null };
+    const parsed = await fetchDigitalTwinAssets("http://engine.test", "golden-co", {
+      fetchImpl: async () => Response.json([tree, { ...tree, assetId: "second-tree" }, unsegmented].map(asset => ({
+        kind: asset.kind, asset_id: asset.assetId, region_id: asset.regionId, location: asset.location,
+        species: asset.species, height_m: asset.heightM, canopy_radius_m: asset.canopyRadiusM, source_ref: asset.sourceRef,
+        segmentation: asset.segmentation && { bounds: asset.segmentation.bounds, point_count: asset.segmentation.pointCount },
+      }))),
+    });
+    const assets = selectTwinNetworkAssets([...f.assets, ...parsed], "golden-co");
+    assert.equal(assets.length, f.assets.length + 2);
+    f.layer.setAssets(assets);
+    const mesh = f.scene.getMeshByName("network-tree:measured-tree")!;
+    const second = f.scene.getMeshByName("network-tree:second-tree")!;
+    assert.equal(mesh.geometry, second.geometry, "instances must share native envelope geometry");
+    assert.equal(mesh.material, second.material);
+    assert.deepEqual(mesh.metadata, { assetId: tree.assetId, regionId: tree.regionId, kind: "tree", sourceRef: tree.sourceRef,
+      representation: "measured-envelope", segmentation: tree.segmentation });
+    const assertBounds = () => {
+      const matrix = f.scene.getMeshByName("network-tree:measured-tree")!.computeWorldMatrix(true);
+      const corners = [new Vector3(-0.5, -0.5, -0.5), new Vector3(0.5, 0.5, 0.5)]
+        .map(corner => f.navigation.getFrame().toCoordinate(Vector3.TransformCoordinates(corner, matrix)));
+      assert.ok(Math.abs(corners[0].longitude - tree.segmentation.bounds[0]) < 1e-8);
+      assert.ok(Math.abs(corners[0].latitude - tree.segmentation.bounds[1]) < 1e-8);
+      assert.ok(Math.abs(corners[0].elevation! - 1703) < 1e-5);
+      assert.ok(Math.abs(corners[1].longitude - tree.segmentation.bounds[3]) < 1e-8);
+      assert.ok(Math.abs(corners[1].latitude - tree.segmentation.bounds[4]) < 1e-8);
+      assert.ok(Math.abs(corners[1].elevation! - 1718) < 1e-5);
+    };
+    assertBounds();
+    f.layer.setAssets(structuredClone(assets));
+    assert.equal(f.scene.getMeshByName("network-tree:measured-tree"), mesh);
+    f.layer.setVisibility({ trees: false, poles: true, lines: false });
+    assert.equal(mesh.isEnabled(), false);
+    assert.equal(f.scene.getMeshByName("network-pole:survey-pole-west")!.isEnabled(), true);
+    assert.equal(f.scene.getMeshByName("network-conductors")!.isEnabled(), false);
+    f.navigation.controller.focusLocation({ longitude: -105.24, latitude: 39.76, elevation: 1690 });
+    f.layer.update();
+    assertBounds();
+    assert.equal(f.scene.getMeshByName("network-tree:measured-tree")!.isEnabled(), false);
+    f.layer.setVisibility({ trees: true, poles: false, lines: true });
+    assert.equal(f.scene.getMeshByName("network-tree:measured-tree")!.isEnabled(), true);
+    assert.equal(f.scene.getMeshByName("network-pole:survey-pole-west")!.isEnabled(), false);
+    assert.equal(f.scene.getMeshByName("network-conductors")!.isEnabled(), true);
+    f.layer.dispose();
+    assert.equal(f.scene.meshes.length, f.baseline.meshes);
+    assert.equal(f.scene.materials.length, f.baseline.materials);
+    assert.equal(f.scene.geometries.length, f.baseline.geometries);
+  } finally { f.dispose(); }
+});
