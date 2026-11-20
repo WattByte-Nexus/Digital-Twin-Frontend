@@ -189,7 +189,7 @@ export function TwinSceneProperties({
   return (
     <aside aria-labelledby={titleId}
       className="pointer-events-none absolute inset-x-3 bottom-20 z-20 flex h-[32%] flex-col justify-end sm:start-auto sm:end-4 sm:top-16 sm:bottom-32 sm:h-auto sm:w-[min(19rem,calc(100%-5rem))] sm:justify-start">
-      <Card surface="glass" className="pointer-events-auto max-h-full gap-0 overflow-hidden border py-0">
+      <Card surface="panel" className="pointer-events-auto max-h-full gap-0 overflow-hidden py-0">
         <CardHeader className="gap-x-2 border-b px-4 pt-3 [.border-b]:pb-3">
           <div className="min-w-0 self-center">
             <Badge variant="outline" className="mb-1">{kind}</Badge>

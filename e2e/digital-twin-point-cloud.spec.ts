@@ -33,7 +33,7 @@ function pointTile(crowns: boolean): Buffer {
   return buffer;
 }
 
-async function installSurvey(page: Page, options: { failTiles?: boolean; withAssets?: boolean } = {}) {
+async function installSurvey(page: Page, options: { failTiles?: boolean; withAssets?: boolean; manifestGate?: Promise<unknown> } = {}) {
   const requests: string[] = [];
   let failed = options.failTiles ?? false;
   await page.route("https://api.mapbox.com/**", route => route.fulfill({ status: 401, body: "Imagery unavailable in survey test" }));
@@ -72,6 +72,7 @@ async function installSurvey(page: Page, options: { failTiles?: boolean; withAss
       await route.fulfill(failed ? { status: 503, body: "Temporary fixture failure" } : { contentType: "application/octet-stream", body: pointTile(!path.includes("/full/")) });
       return;
     }
+    await options.manifestGate;
     await route.fulfill({ json: { asset: { version: "1.0", tilesetVersion: "recipe12" }, geometricError: 0, root: {
       boundingVolume: { box: [...ecef(longitude, latitude, manifestCenterElevation), 100, 0, 0, 0, 100, 0, 0, 0, 100] }, geometricError: 0, refine: "REPLACE",
       content: { uri: "points.pnts" }, extras: { pointCount },
@@ -92,6 +93,9 @@ async function focusSurvey(page: Page) {
 async function surveyState(page: Page) {
   return JSON.parse(await page.getByTestId("twin-scene").getAttribute("data-point-cloud-state") ?? "{}");
 }
+async function cameraState(page: Page) {
+  return JSON.parse(await page.getByTestId("twin-scene").getAttribute("data-camera-state") ?? "{}");
+}
 async function coloredPoints(page: Page, crowns: boolean) {
   const screenshot = await page.getByTestId("twin-scene").screenshot();
   return page.evaluate(async ({ base64, crowns }) => {
@@ -106,6 +110,41 @@ async function coloredPoints(page: Page, crowns: boolean) {
     return count;
   }, { base64: screenshot.toString("base64"), crowns });
 }
+
+test("a published survey frames once with the surface clear of imported elevations", async ({ page }) => {
+  await installSurvey(page);
+  await page.goto("/regions/golden-co/live");
+  await expect.poll(async () => (await cameraState(page)).target?.elevation).toBeCloseTo(manifestCenterElevation, 3);
+  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await page.getByRole("button", { name: "Map surface", exact: true }).click();
+  await expect(page.getByRole("menuitemradio", { name: "No basemap", exact: true })).toBeChecked();
+  await page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true }).click();
+  const zoom = (await cameraState(page)).radius;
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await expect.poll(async () => (await cameraState(page)).radius).toBeLessThan(zoom);
+  const movedCamera = await cameraState(page);
+  await page.getByRole("button", { name: "Map layers", exact: true }).click();
+  await page.getByRole("menuitemradio", { name: "Tree crowns", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => coloredPoints(page, true)).toBeGreaterThan(100);
+  expect(await cameraState(page)).toEqual(movedCamera);
+  await page.getByRole("button", { name: "Map surface", exact: true }).click();
+  await expect(page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true })).toBeChecked();
+});
+
+test("the survey manifest does not override camera navigation already in progress", async ({ page }) => {
+  const { promise: manifestGate, resolve } = Promise.withResolvers<void>();
+  await installSurvey(page, { manifestGate });
+  await page.goto("/regions/golden-co/live");
+  await expect.poll(async () => (await cameraState(page)).radius).toBeGreaterThan(0);
+  const priorRadius = (await cameraState(page)).radius;
+  await page.getByRole("button", { name: "Zoom in", exact: true }).click();
+  await expect.poll(async () => (await cameraState(page)).radius).toBeLessThan(priorRadius);
+  const movedCamera = await cameraState(page);
+  resolve();
+  await expect.poll(async () => (await surveyState(page)).center?.elevation).toBeCloseTo(manifestCenterElevation, 3);
+  expect(await cameraState(page)).toEqual(movedCamera);
+});
 
 test("native survey draws RGB points and independent controls work without imagery", async ({ page }) => {
   const { requests } = await installSurvey(page);
@@ -170,6 +209,7 @@ test("scene objects expose source metadata and preview positions can be restored
   await page.mouse.click(centerX, centerY);
   const cloud = page.getByRole("complementary", { name: "Golden recipe12 fixture" });
   await expect(cloud.getByText("Deterministic survey fixture")).toBeVisible();
+  await expect(cloud.locator("[data-slot=card]")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await cloud.getByRole("button", { name: "Move", exact: true }).click();
   const cameraBefore = await canvas.getAttribute("data-camera-state");
   await page.mouse.move(centerX, centerY);

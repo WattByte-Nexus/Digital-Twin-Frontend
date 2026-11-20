@@ -10,7 +10,7 @@ import { createPointCloudLayer } from "./point-cloud/point-cloud-layer";
 import { createNetworkLayer } from "./assets/network-layer";
 import { EMPTY_NETWORK_ASSETS } from "./assets/network-geometry";
 import { createTwinSky } from "./sky";
-import type { TwinSceneProps } from "./types";
+import type { TwinCoordinate, TwinSceneProps } from "./types";
 import { createImageryLayer } from "./imagery/imagery-layer";
 import { DEFAULT_TWIN_VIEW_LOCATION } from "./imagery/source";
 import type { ImageryStatus } from "./imagery/types";
@@ -25,7 +25,7 @@ const DEFAULT_SURVEY_VISIBILITY = { pointCloud: true, trees: true, poles: true, 
 export function TwinScene({
   regionId, bounds, theme, viewMode, onReady, onError,
   networkAssets = EMPTY_NETWORK_ASSETS, assetPhase = "unassigned",
-  surveyVisibility = DEFAULT_SURVEY_VISIBILITY, pointCloudDataset = null, pointCloudRetryGeneration = 0, onPointCloudStatus,
+  surveyVisibility = DEFAULT_SURVEY_VISIBILITY, pointCloudDataset = null, pointCloudRetryGeneration = 0, onPointCloudStatus, onInitialSurveyFrame,
   objectOffsets = EMPTY_SCENE_OFFSETS, selectedObject = null, moveSelectedObject = false, onObjectSelect, onObjectMove, onObjectMoveCancel,
   imagerySource = null, onImageryStatus, imageryRetryGeneration = 0,
   basemap = "satellite", referenceSource = null, referenceSettings = DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS,
@@ -35,12 +35,14 @@ export function TwinScene({
   className = "",
 }: TwinSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const callbacks = useRef({ onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus });
-  callbacks.current = { onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus };
+  const callbacks = useRef({ onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus, onInitialSurveyFrame });
+  callbacks.current = { onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus, onInitialSurveyFrame };
   const referenceStyle = useRef({ settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark" });
   referenceStyle.current = { settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark" };
   const surveyVisibilityRef = useRef(surveyVisibility);
   surveyVisibilityRef.current = surveyVisibility;
+  const initialFrame = useRef({ regionId, used: false });
+  const publishedSurvey = useRef<{ dataset: NonNullable<TwinSceneProps["pointCloudDataset"]>; center: TwinCoordinate } | null>(null);
   const interactionOptions = useRef({
     offsets: objectOffsets, selection: selectedObject, moving: moveSelectedObject,
     visibility: surveyVisibility, onObjectSelect, onObjectMove, onObjectMoveCancel,
@@ -53,6 +55,7 @@ export function TwinScene({
   const south = bounds?.south;
   const east = bounds?.east;
   const north = bounds?.north;
+  const canFrameSurvey = Boolean(onInitialSurveyFrame);
   const runtimeRef = useRef<{
     scene: Scene;
     active: boolean;
@@ -69,6 +72,18 @@ export function TwinScene({
     grid: ReturnType<typeof createReferenceGrid>;
   } | null>(null);
 
+  function framePublishedSurvey() {
+    const survey = publishedSurvey.current;
+    const runtime = runtimeRef.current;
+    const onFrame = callbacks.current.onInitialSurveyFrame;
+    if (!runtime?.active || !survey || !onFrame || !surveyVisibilityRef.current.pointCloud
+      || initialFrame.current.used || survey.dataset.regionId !== initialFrame.current.regionId) return;
+    initialFrame.current.used = true;
+    const [west, south, east, north] = survey.dataset.bounds;
+    runtime.navigation.controller.focusBounds({ west, south, east, north }, survey.center.elevation);
+    onFrame();
+  }
+
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -83,6 +98,13 @@ export function TwinScene({
       const currentScene = scene;
       let active = true;
       let failed = false;
+      const markUserNavigation = () => { initialFrame.current.used = true; };
+      function userNavigation<Args extends unknown[]>(action: (...args: Args) => void) {
+        return (...args: Args) => {
+          markUserNavigation();
+          action(...args);
+        };
+      }
       const render = () => {
         if (failed) return;
         try {
@@ -125,6 +147,7 @@ export function TwinScene({
           currentEngine.resize();
           navigation.camera.attachControl(false, false, 0);
           currentEngine.runRenderLoop(render);
+          framePublishedSurvey();
         }
       }
       const sky = createTwinSky(scene, navigation.camera);
@@ -156,10 +179,18 @@ export function TwinScene({
         navigation.controller.zoomBy(event.shiftKey ? 0.5 : 2);
       };
       canvas.addEventListener("dblclick", doubleClick);
-      const focusCanvas = () => canvas.focus({ preventScroll: true });
+      const focusCanvas = () => {
+        markUserNavigation();
+        canvas.focus({ preventScroll: true });
+      };
+      const handleKey = (event: KeyboardEvent) => {
+        navigation.handleKey(event);
+        if (event.defaultPrevented) markUserNavigation();
+      };
       canvas.addEventListener("contextmenu", preventMenu);
       canvas.addEventListener("pointerdown", focusCanvas);
-      canvas.addEventListener("keydown", navigation.handleKey);
+      canvas.addEventListener("wheel", markUserNavigation, { passive: true });
+      canvas.addEventListener("keydown", handleKey);
       document.addEventListener("visibilitychange", syncActivity);
       const observer = new ResizeObserver(() => navigation.controller.resize());
       observer.observe(canvas);
@@ -178,7 +209,8 @@ export function TwinScene({
         canvas.removeEventListener("dblclick", doubleClick);
         canvas.removeEventListener("contextmenu", preventMenu);
         canvas.removeEventListener("pointerdown", focusCanvas);
-        canvas.removeEventListener("keydown", navigation.handleKey);
+        canvas.removeEventListener("wheel", markUserNavigation);
+        canvas.removeEventListener("keydown", handleKey);
         document.removeEventListener("visibilitychange", syncActivity);
         navigation.camera.detachControl();
         currentEngine.stopRenderLoop(render);
@@ -187,7 +219,15 @@ export function TwinScene({
         grid.dispose();
       };
       syncActivity();
-      callbacks.current.onReady(navigation.controller);
+      const controller = navigation.controller;
+      callbacks.current.onReady({
+        ...controller,
+        focusBounds: userNavigation(controller.focusBounds),
+        focusLocation: userNavigation(controller.focusLocation),
+        resetView: userNavigation(controller.resetView),
+        zoomBy: userNavigation(controller.zoomBy),
+        resetNorth: userNavigation(controller.resetNorth),
+      });
     } catch (error) {
       cleanup();
       scene?.dispose();
@@ -208,6 +248,10 @@ export function TwinScene({
   useEffect(() => {
     const runtime = runtimeRef.current;
     if (!runtime) return;
+    if (initialFrame.current.regionId !== regionId) {
+      initialFrame.current = { regionId, used: false };
+    }
+    if (initialFrame.current.used) return;
     try {
       if (west !== undefined && south !== undefined && east !== undefined && north !== undefined) {
         runtime.navigation.controller.focusBounds({ west, south, east, north });
@@ -230,8 +274,13 @@ export function TwinScene({
       if (canvasRef.current) canvasRef.current.dataset.pointCloudState = JSON.stringify(status);
       runtime.pointCloudVisible = status.loaded > 0 && status.phase !== "disabled";
       runtime.grid.setImageryVisible(runtime.imageryVisible || runtime.pointCloudVisible);
+      if (pointCloudDataset && status.center) {
+        publishedSurvey.current = { dataset: pointCloudDataset, center: status.center };
+        framePublishedSurvey();
+      }
       callbacks.current.onPointCloudStatus?.(status);
     };
+    publishedSurvey.current = null;
     if (!pointCloudDataset) {
       publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0, residentBytes: 0, residentPoints: 0 });
       return;
@@ -244,6 +293,7 @@ export function TwinScene({
     layer.update();
     return () => {
       layer.dispose();
+      publishedSurvey.current = null;
       if (runtime.pointCloud === layer) {
         runtime.pointCloud = null;
         runtime.pointCloudVisible = false;
@@ -251,6 +301,10 @@ export function TwinScene({
       }
     };
   }, [pointCloudDataset]);
+
+  useEffect(() => {
+    framePublishedSurvey();
+  }, [canFrameSurvey, surveyVisibility.pointCloud]);
 
   useEffect(() => {
     runtimeRef.current?.network.setOffsets(objectOffsets);
@@ -309,7 +363,7 @@ export function TwinScene({
       callbacks.current.onImageryStatus?.(status);
     };
     if (basemap === "map") return;
-    if (!imagerySource) {
+    if (!imagerySource || basemap === "none") {
       publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0 });
       return;
     }

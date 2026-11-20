@@ -489,13 +489,22 @@ export function DigitalTwinMapWorkspace({
     setPreview(current => ({ ...current, moving }));
   }
 
+  function showSurveySurface() {
+    setBasemap("none");
+    setTerrainEnabled(false);
+  }
+
   function focusSurvey() {
     if (!survey.dataset) return;
+    if (interactionEnabled) {
+      showSurveySurface();
+      setSurveyVisibility(current => current.pointCloud ? current : { ...current, pointCloud: true });
+    }
     const [west, south, east, north] = survey.dataset.bounds;
     const point = sceneObjectImportedPoint(survey.dataset, surveyCenter);
     const offset = preview.offsets.get("survey") ?? IMPORTED_POSITION;
     const center = new TwinLocalFrame(point).toCoordinate(new Vector3(offset.east, offset.up, offset.north));
-    sceneControllerRef.current?.focusBounds({ west, south, east, north });
+    sceneControllerRef.current?.focusBounds({ west, south, east, north }, center.elevation);
     sceneControllerRef.current?.focusLocation(center);
   }
   const surveyStatus = !activeCatalogRegion ? "Select a published region to load its survey"
@@ -835,6 +844,7 @@ export function DigitalTwinMapWorkspace({
         onObjectMoveCancel={interactionEnabled ? () => setSceneMoveMode(false) : undefined}
         surveyVisibility={surveyVisibility}
         pointCloudDataset={pointCloudDataset}
+        onInitialSurveyFrame={interactionEnabled ? showSurveySurface : undefined}
         pointCloudRetryGeneration={pointCloudRetryGeneration}
         onPointCloudStatus={status => { setPointCloudPhase(status.phase); setSurveyCenter(previous => previous?.longitude === status.center?.longitude && previous?.latitude === status.center?.latitude && previous?.elevation === status.center?.elevation ? previous : status.center); }}
         onReady={handleSceneReady}
@@ -847,11 +857,11 @@ export function DigitalTwinMapWorkspace({
         onReferenceStatus={status => setReferenceStatus(status.phase)}
         onImageryStatus={status => setImageryStatus(status.phase)}
         imageryRetryGeneration={imageryRetryGeneration}
-        terrainEnabled={terrainEnabled && Boolean(imagerySource)}
+        terrainEnabled={terrainEnabled && basemap !== "none" && Boolean(imagerySource)}
         terrainRetryGeneration={terrainRetryGeneration}
         onTerrainStatus={status => setTerrainStatus(status.phase)}
       />
-      {imagerySource ? (
+      {imagerySource && basemap !== "none" ? (
         <div className="pointer-events-none absolute inset-x-4 bottom-2 z-10 flex justify-end">
           <div className="pointer-events-auto"><TwinImageryAttribution source={imagerySource} terrainEnabled={terrainEnabled} /></div>
         </div>
@@ -918,8 +928,9 @@ export function DigitalTwinMapWorkspace({
               <Maximize aria-hidden="true" className="size-4 text-foreground" strokeWidth={2.5} />
             </Button>
           </div>
-          <div className={`absolute bottom-16 right-4 z-10 flex flex-col items-end gap-2 ${selectedObject ? "max-sm:top-4 max-sm:right-16 max-sm:bottom-auto" : ""}`}>
+          <div className={`absolute bottom-16 right-4 z-10 flex flex-col items-end gap-2 ${selectedObject ? "max-sm:inset-x-16 max-sm:top-4 max-sm:bottom-auto" : ""}`}>
             <DigitalTwinMonitoringStatus
+              className={selectedObject ? "max-sm:[&_[data-slot=badge]>span:last-child]:hidden" : undefined}
               detail={monitoringStatus.detail}
               label={monitoringStatus.label}
               themeMode={activeThemeMode}
@@ -1049,7 +1060,6 @@ export function DigitalTwinMapWorkspace({
                           const importedPoint = sceneObjectImportedPoint(object, surveyCenter);
                           selectSceneObject({ id, importedPoint });
                           if ("datasetId" in object) {
-                            setSurveyVisibility(current => ({ ...current, pointCloud: true }));
                             focusSurvey();
                             return;
                           }

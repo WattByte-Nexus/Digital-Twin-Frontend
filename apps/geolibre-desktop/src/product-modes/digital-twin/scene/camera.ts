@@ -2,7 +2,7 @@ import { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
 import { Camera } from "@babylonjs/core/Cameras/camera";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Scene } from "@babylonjs/core/scene";
-import type { TwinBounds, TwinCoordinate, TwinSceneController } from "./types";
+import type { TwinCoordinate, TwinSceneController } from "./types";
 
 const EARTH_RADIUS = 6_378_137;
 const RAD = Math.PI / 180;
@@ -162,7 +162,7 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
       camera.setTarget(Vector3.Zero(), false, true, true);
       updateProjection();
     },
-    focusBounds(bounds: TwinBounds) {
+    focusBounds(bounds, elevation) {
       if (![bounds.west, bounds.east, bounds.south, bounds.north].every(Number.isFinite)
         || bounds.south > bounds.north || Math.abs(bounds.south) > 90 || Math.abs(bounds.north) > 90
         || Math.abs(bounds.west) > 180 || Math.abs(bounds.east) > 180) {
@@ -170,7 +170,11 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
       }
       const widthDegrees = bounds.east >= bounds.west ? bounds.east - bounds.west : bounds.east + 360 - bounds.west;
       if (widthDegrees > 360 || widthDegrees < 0) throw new Error("Invalid longitude bounds.");
-      controller.focusLocation({ longitude: normalizeLongitude(bounds.west + widthDegrees / 2), latitude: (bounds.south + bounds.north) / 2 });
+      controller.focusLocation({
+        longitude: normalizeLongitude(bounds.west + widthDegrees / 2),
+        latitude: (bounds.south + bounds.north) / 2,
+        elevation,
+      });
       const width = widthDegrees * RAD * EARTH_RADIUS * Math.cos(frame.origin.latitude * RAD);
       const depth = (bounds.north - bounds.south) * RAD * EARTH_RADIUS;
       const aspect = aspectRatio();

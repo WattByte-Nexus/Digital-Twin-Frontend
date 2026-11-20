@@ -8,7 +8,7 @@ export interface TwinSceneSelection {
 
 /** Camera and lifecycle actions owned by the digital twin viewport. */
 export interface TwinSceneController {
-  focusBounds(bounds: TwinBounds): void;
+  focusBounds(bounds: TwinBounds, elevation?: number): void;
   focusLocation(coordinate: TwinCoordinate): void;
   resetView(coordinate: TwinCoordinate): void;
   zoomBy(factor: number): void;
@@ -33,6 +33,7 @@ export interface TwinSceneProps {
   onObjectMoveCancel?(): void;
   surveyVisibility?: import("@geolibre/ui").DigitalTwinSurveyVisibility;
   pointCloudDataset?: import("../../../lib/digital-twin-point-cloud").DigitalTwinReadyPointCloudDataset | null;
+  onInitialSurveyFrame?(): void;
   pointCloudRetryGeneration?: number;
   onPointCloudStatus?(status: import("./point-cloud/point-cloud-layer").PointCloudStatus): void;
   assetPhase?: "unassigned" | "loading" | "ready" | "error";
