@@ -13,6 +13,9 @@ const surveyAssets = [...networkAssets, {
   asset_id: "survey-tree-1",
   region_id: "golden-co",
   location: { lon: -105.24968, lat: 39.75026 },
+  species: null,
+  height_m: 7,
+  canopy_radius_m: 1,
   source_ref: "browser-test-survey",
   segmentation: {
     bounds: [-105.24969, 39.75025, 1745, -105.24967, 39.75027, 1752],
@@ -193,7 +196,8 @@ test("the survey manifest does not override camera navigation already in progres
   const { promise: manifestGate, resolve } = Promise.withResolvers<void>();
   await installSurvey(page, { manifestGate });
   await page.goto("/regions/golden-co/live");
-  await expect.poll(async () => (await cameraState(page)).radius).toBeGreaterThan(0);
+  const { west, east } = fixtures.region.bounds;
+  await expect.poll(async () => (await cameraState(page)).target?.longitude).toBeCloseTo((west + east) / 2, 5);
   const priorRadius = (await cameraState(page)).radius;
   await page.getByRole("button", { name: "Zoom in", exact: true }).click();
   await expect.poll(async () => (await cameraState(page)).radius).toBeLessThan(priorRadius);
