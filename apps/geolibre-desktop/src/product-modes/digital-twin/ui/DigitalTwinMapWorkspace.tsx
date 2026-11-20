@@ -353,7 +353,7 @@ export function DigitalTwinMapWorkspace({
   const [imagerySource, setImagerySource] = useState(() => resolveTwinImagerySource("satellite"));
   const [referenceSource, setReferenceSource] = useState(() => resolveTwinReferenceSource());
   const [surveyVisibility, setSurveyVisibility] = useState({ pointCloud: true, trees: true, poles: true, lines: true });
-  const [surveyView, setSurveyView] = useState<"full" | "crowns">("full");
+  const [groundScanByRegion, setGroundScanByRegion] = useState<Record<string, boolean>>({ "golden-co": false });
   const [surveyCenter, setSurveyCenter] = useState<TwinCoordinate>();
   const [scanSampling, setScanSampling] = useState<{ version: string; statistics: PointCloudDisplaySampling }>();
   const [pointCloudPhase, setPointCloudPhase] = useState<"disabled" | "loading" | "ready" | "error">("disabled");
@@ -392,6 +392,7 @@ export function DigitalTwinMapWorkspace({
   const [pendingLeave, setPendingLeave] = useState<(() => void) | null>(null);
   const [scenarioBuilderOpen, setScenarioBuilderOpen] = useState(false);
   const activeRegionId = controlledRegionId ?? localRegionId;
+  const includeGroundScan = groundScanByRegion[activeRegionId] ?? true;
   const activeDestination = controlledDestination ?? localDestination;
   const showLiveSceneChrome =
     !settingsOpen &&
@@ -454,9 +455,9 @@ export function DigitalTwinMapWorkspace({
   const [surveyInspectionRegionId, setSurveyInspectionRegionId] = useState<string>();
   const pointCloudDataset = useMemo(() => survey.dataset ? {
     ...survey.dataset,
-    tilesetUrl: surveyView === "full" ? new URL("full/tileset.json", survey.dataset.tilesetUrl).href : survey.dataset.tilesetUrl,
-  } : null, [survey.dataset, surveyView]);
-  const activeScanSampling = scanSampling?.version === pointCloudDataset?.version ? scanSampling?.statistics : undefined;
+    tilesetUrl: includeGroundScan ? new URL("full/tileset.json", survey.dataset.tilesetUrl).href : survey.dataset.tilesetUrl,
+  } : null, [survey.dataset, includeGroundScan]);
+  const activeScanSampling = includeGroundScan && scanSampling?.version === pointCloudDataset?.version ? scanSampling?.statistics : undefined;
   const interactionEnabled = showLiveSceneChrome && activeDestination === "live";
   const surveyScope = surveyVisibility.pointCloud && interactionEnabled
     && activeCatalogRegion?.id === surveyInspectionRegionId ? survey.dataset?.datasetId : undefined;
@@ -532,11 +533,12 @@ export function DigitalTwinMapWorkspace({
     : "Published survey ready";
   const retrySurvey = () => { survey.retry(); setPointCloudRetryGeneration(value => value + 1); };
   const scanLoading = surveyVisibility.pointCloud && (survey.loading || pointCloudPhase === "loading");
-  const scanStatus = !surveyVisibility.pointCloud ? "RGB scan hidden"
-    : scanLoading ? "Streaming RGB scan…"
-    : pointCloudPhase === "error" || survey.error ? "RGB scan incomplete"
-    : survey.dataset && pointCloudPhase === "ready" ? "RGB scan ready"
-    : survey.dataset ? "Preparing RGB scan…" : "No published scan";
+  const scanLabel = includeGroundScan ? "RGB scan" : "Tree crowns";
+  const scanStatus = !surveyVisibility.pointCloud ? `${scanLabel} hidden`
+    : scanLoading ? `Streaming ${scanLabel.toLowerCase()}…`
+    : pointCloudPhase === "error" || survey.error ? `${scanLabel} incomplete`
+    : survey.dataset && pointCloudPhase === "ready" ? `${scanLabel} ready`
+    : survey.dataset ? `Preparing ${scanLabel.toLowerCase()}…` : "No published scan";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -1079,8 +1081,8 @@ export function DigitalTwinMapWorkspace({
                       theme={activeThemeMode} disabled={!referenceSource || basemap === "none"} error={referenceStatus === "error"}
                       onRetry={() => setReferenceRetryGeneration(generation => generation + 1)}
                       survey={{ visibility: surveyVisibility, onVisibilityChange: setSurveyVisibility,
-                        view: surveyView, onViewChange: setSurveyView, name: survey.dataset?.name,
-                        fullScanLabel: activeScanSampling ? "Scene scan" : undefined,
+                        includeGroundScan, name: survey.dataset?.name,
+                        onIncludeGroundScanChange: enabled => setGroundScanByRegion(current => ({ ...current, [activeRegionId]: enabled })),
                         status: surveyStatus, attribution: survey.dataset?.attribution, error: survey.error,
                         onRetry: retrySurvey, focusDisabled: !survey.dataset || !surveyCenter,
                         onFocus: focusSurvey,

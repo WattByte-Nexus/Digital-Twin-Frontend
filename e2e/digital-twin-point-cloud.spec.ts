@@ -8,6 +8,17 @@ const pointCount = 441;
 const elevation = 1745;
 // Focus above the points: the native reference grid must not occlude survey detail below its target.
 const manifestCenterElevation = elevation + 50;
+const surveyAssets = [...networkAssets, {
+  kind: "tree",
+  asset_id: "survey-tree-1",
+  region_id: "golden-co",
+  location: { lon: -105.24968, lat: 39.75026 },
+  source_ref: "browser-test-survey",
+  segmentation: {
+    bounds: [-105.24969, 39.75025, 1745, -105.24967, 39.75027, 1752],
+    point_count: 20,
+  },
+}];
 
 function ecef(lon: number, lat: number, altitude: number): number[] {
   const longitude = lon * Math.PI / 180, latitude = lat * Math.PI / 180;
@@ -59,7 +70,7 @@ async function installSurvey(page: Page, options: { failTiles?: boolean; withAss
     else if (path.endsWith("/point-cloud-datasets")) json = { items: [descriptor], active_dataset_id: descriptor.dataset_id };
     else if (path.endsWith("/weather-datasets")) json = fixtures.weather_page;
     else if (path.endsWith("/readiness")) json = fixtures.region_readiness;
-    else if (path.endsWith("/assets")) json = options.withAssets ? networkAssets : [];
+    else if (path.endsWith("/assets")) json = options.withAssets ? surveyAssets : [];
     else if (path === "/data-sources") json = [];
     else if (path.endsWith(".geojson")) json = { type: "FeatureCollection", features: [] };
     else if (path === "/health/live") json = { status: "live" };
@@ -100,26 +111,28 @@ async function surveyState(page: Page) {
 async function cameraState(page: Page) {
   return JSON.parse(await page.getByTestId("twin-scene").getAttribute("data-camera-state") ?? "{}");
 }
-async function coloredPoints(page: Page, crowns: boolean) {
+async function coloredPoints(page: Page, layer: "crowns" | "ground") {
   const screenshot = await page.getByTestId("twin-scene").screenshot();
-  return page.evaluate(async ({ base64, crowns }) => {
+  return page.evaluate(async ({ base64, layer }) => {
     const image = new Image(); image.src = `data:image/png;base64,${base64}`; await image.decode();
     const canvas = document.createElement("canvas"); canvas.width = image.width; canvas.height = image.height;
     const context = canvas.getContext("2d")!; context.drawImage(image, 0, 0);
     const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
     let count = 0;
     for (let i = 0; i < pixels.length; i += 4) {
-      if (pixels[i + 2] > 180 && (crowns ? pixels[i] < 80 && pixels[i + 1] > 180 : pixels[i] > 180 && pixels[i + 1] < 80)) count++;
+      if (pixels[i + 2] > 180 && (layer === "crowns" ? pixels[i] < 80 && pixels[i + 1] > 180 : pixels[i] > 180 && pixels[i + 1] < 80)) count++;
     }
     return count;
-  }, { base64: screenshot.toString("base64"), crowns });
+  }, { base64: screenshot.toString("base64"), layer });
 }
+
+const groundControl = (page: Page) => page.getByRole("menuitemcheckbox", { name: "Include ground scan", exact: true });
 
 test("a published survey frames once with the surface clear of imported elevations", async ({ page }) => {
   await installSurvey(page);
   await page.goto("/regions/golden-co/live");
   await expect.poll(async () => (await cameraState(page)).target?.elevation).toBeCloseTo(manifestCenterElevation, 3);
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
   await page.getByRole("button", { name: "Switch to dark mode" }).click();
   const scene = page.getByTestId("twin-scene");
   await expect.poll(() => scene.evaluate(element => {
@@ -131,7 +144,7 @@ test("a published survey frames once with the surface clear of imported elevatio
       resolve(Math.max(...pixel.slice(0, 3)));
     }));
   })).toBeLessThan(50);
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
   await page.getByRole("button", { name: "Map surface", exact: true }).click();
   await expect(page.getByRole("menuitemradio", { name: "No basemap", exact: true })).toBeChecked();
   await page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true }).click();
@@ -140,9 +153,9 @@ test("a published survey frames once with the surface clear of imported elevatio
   await expect.poll(async () => (await cameraState(page)).radius).toBeLessThan(zoom);
   const movedCamera = await cameraState(page);
   await page.getByRole("button", { name: "Map layers", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: "Tree crowns", exact: true }).click();
+  await groundControl(page).click();
   await page.keyboard.press("Escape");
-  await expect.poll(() => coloredPoints(page, true)).toBeGreaterThan(100);
+  await expect.poll(() => coloredPoints(page, "ground")).toBeGreaterThan(100);
   expect(await cameraState(page)).toEqual(movedCamera);
   await page.getByRole("button", { name: "Map surface", exact: true }).click();
   await expect(page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true })).toBeChecked();
@@ -157,19 +170,23 @@ test("the RGB scan stays visible against satellite and elevated reference terrai
   await page.route("https://s3.amazonaws.com/elevation-tiles-prod/**", route => route.fulfill({ contentType: "image/png", body: dem }));
   await page.goto("/regions/golden-co/live");
   await setImageryToken(page, "imagery-test");
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
   const surface = page.getByRole("button", { name: "Map surface", exact: true });
   await surface.click();
   await page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true }).click();
   const canvas = page.getByTestId("twin-scene");
   const phase = async (attribute: string) => JSON.parse(await canvas.getAttribute(attribute) ?? "{}").phase;
   await expect.poll(() => phase("data-imagery-state")).toBe("ready");
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
   await surface.click();
   await page.getByRole("menuitemcheckbox", { name: "Terrain", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect.poll(() => phase("data-terrain-state")).toBe("ready");
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
+  await page.getByRole("button", { name: "Map layers", exact: true }).click();
+  await groundControl(page).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => coloredPoints(page, "ground")).toBeGreaterThan(100);
 });
 
 test("the survey manifest does not override camera navigation already in progress", async ({ page }) => {
@@ -186,63 +203,85 @@ test("the survey manifest does not override camera navigation already in progres
   expect(await cameraState(page)).toEqual(movedCamera);
 });
 
-test("native survey draws RGB points and independent controls work without imagery", async ({ page }) => {
-  const { requests } = await installSurvey(page);
+test("Golden opens with crowns, trees, poles and conductors without requesting ground tiles", async ({ page }) => {
+  const { requests } = await installSurvey(page, { withAssets: true });
   const errors: string[] = []; page.on("pageerror", error => errors.push(error.message));
   await focusSurvey(page);
   await expect.poll(async () => (await surveyState(page)).phase).toBe("ready");
   await expect.poll(async () => (await surveyState(page)).residentPoints).toBe(pointCount);
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
-  await page.getByTestId("twin-scene").screenshot({ path: "/tmp/babylon-survey-full-scan.png" });
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
+  await expect(page.getByText("Tree crowns ready", { exact: true })).toBeVisible();
+  expect(requests.filter(path => path.includes("/full/"))).toEqual([]);
+  await page.getByTestId("twin-scene").screenshot({ path: "/tmp/babylon-survey-default-crowns.png" });
   const canvas = page.getByTestId("twin-scene");
+  await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-network-state") ?? "{}")).toMatchObject({
+    phase: "ready", trees: 1, poles: 2, lines: 2,
+    visibility: { pointCloud: true, trees: true, poles: true, lines: true },
+  });
   await canvas.evaluate(element => { element.dataset.surveyIdentity = "original"; });
   await page.getByRole("button", { name: "Map layers", exact: true }).click();
+  await expect(groundControl(page)).not.toBeChecked();
   for (const name of [/^(Segmented )?trees$/i, /^(Measured )?poles$/i, /^(Conductor )?lines$/i]) {
     const toggle = page.getByRole("menuitemcheckbox", { name });
-    await expect(toggle).toBeEnabled(); await toggle.click(); await expect(toggle).toHaveAttribute("aria-checked", "false");
+    await expect(toggle).toBeChecked(); await toggle.click(); await expect(toggle).not.toBeChecked();
   }
   await page.getByRole("menuitemcheckbox", { name: "Point cloud", exact: true }).click();
   await expect.poll(async () => (await surveyState(page)).phase).toBe("disabled");
   await page.keyboard.press("Escape");
-  await expect.poll(() => coloredPoints(page, false)).toBe(0);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBe(0);
   const before = requests.filter(path => path.endsWith(".pnts")).length;
   await page.getByRole("button", { name: "Map layers", exact: true }).click();
   await page.getByRole("menuitemcheckbox", { name: "Point cloud", exact: true }).click();
   await page.keyboard.press("Escape");
   await expect.poll(async () => (await surveyState(page)).phase).toBe("ready");
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
   expect(requests.filter(path => path.endsWith(".pnts")).length).toBe(before);
+  expect(requests.filter(path => path.includes("/full/"))).toEqual([]);
   await expect(canvas).toHaveAttribute("data-survey-identity", "original");
   expect(errors).toEqual([]);
 });
 
-test("full scan and crowns switch native content and release the previous points", async ({ page }) => {
+test("ground scan opt-in loads the combined scan and turning it off restores crowns and camera state", async ({ page }) => {
   const { requests } = await installSurvey(page);
   await focusSurvey(page);
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
+  expect(requests.some(path => path.endsWith("/points.pnts") && !path.includes("/full/"))).toBe(true);
+  expect(requests.filter(path => path.includes("/full/"))).toEqual([]);
+  const camera = await cameraState(page);
+
   await page.getByRole("button", { name: "Map layers", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: "Tree crowns", exact: true }).click();
+  await expect(groundControl(page)).not.toBeChecked();
+  await groundControl(page).click();
+  await expect(groundControl(page)).toBeChecked();
   await page.keyboard.press("Escape");
-  await expect.poll(() => requests.some(path => !path.includes("/full/") && path.endsWith(".pnts"))).toBe(true);
+  await expect.poll(() => requests.some(path => path.endsWith("/full/points.pnts"))).toBe(true);
+  expect(requests).toContain("/survey-fixture/recipe12/full/tileset.json");
   await expect.poll(async () => (await surveyState(page)).phase).toBe("ready");
-  await expect.poll(() => coloredPoints(page, true)).toBeGreaterThan(100);
-  expect(await coloredPoints(page, false)).toBe(0);
+  await expect(page.getByText("RGB scan ready", { exact: true })).toBeVisible();
+  await expect.poll(() => coloredPoints(page, "ground")).toBeGreaterThan(100);
+  expect(await coloredPoints(page, "crowns")).toBe(0);
+  expect(await cameraState(page)).toEqual(camera);
+
   await page.getByRole("button", { name: "Map layers", exact: true }).click();
-  await page.getByRole("menuitemradio", { name: "Full scan", exact: true }).click();
+  await groundControl(page).click();
+  await expect(groundControl(page)).not.toBeChecked();
   await page.keyboard.press("Escape");
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
-  expect(await coloredPoints(page, true)).toBe(0);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
+  await expect(page.getByText("Tree crowns ready", { exact: true })).toBeVisible();
+  expect(await coloredPoints(page, "ground")).toBe(0);
+  expect(await cameraState(page)).toEqual(camera);
 });
 
 test("scene objects expose source metadata and preview positions can be restored", async ({ page }) => {
   await installSurvey(page, { withAssets: true, withSampling: true });
   await focusSurvey(page);
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
   await page.getByRole("button", { name: "Map layers", exact: true }).click();
-  await expect(page.getByRole("menuitemradio", { name: "Scene scan", exact: true })).toBeChecked();
+  await groundControl(page).click();
+  await expect(groundControl(page)).toBeChecked();
   await page.getByRole("menuitemcheckbox", { name: /^(Conductor )?lines$/i }).click();
   await page.getByRole("menuitemcheckbox", { name: /^(Measured )?poles$/i }).click();
   await page.keyboard.press("Escape");
+  await expect.poll(() => coloredPoints(page, "ground")).toBeGreaterThan(100);
   const canvas = page.getByTestId("twin-scene");
   const viewport = (await canvas.boundingBox())!;
   const centerX = viewport.x + viewport.width / 2;
@@ -299,7 +338,7 @@ test("failed point requests stop until explicit survey retry and then recover", 
   await page.getByRole("button", { name: "Map layers", exact: true }).click();
   await page.getByRole("menuitem", { name: "Retry survey", exact: true }).click();
   await expect.poll(async () => (await surveyState(page)).phase).toBe("ready");
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
   expect(requests.filter(path => path.endsWith(".pnts")).length).toBeGreaterThan(failedRequests);
 });
 
@@ -316,13 +355,13 @@ test("region changes dispose survey points and retain the native canvas", async 
   await page.route(/\/api\/v1\/regions(?:\?|$)/, route => route.fulfill({ json: { items: [fixtures.region, other], next_cursor: null } }));
   await page.route("**/api/v1/regions/empty-region/point-cloud-datasets", route => route.fulfill({ json: { active_dataset_id: null, items: [] } }));
   await focusSurvey(page);
-  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
   const canvas = page.getByTestId("twin-scene");
   await canvas.evaluate(element => { element.dataset.regionIdentity = "original"; });
   await page.getByRole("button", { name: /Change assigned region/ }).click();
   await page.getByRole("menuitemradio", { name: /Empty region/ }).click();
   await expect.poll(async () => (await surveyState(page)).residentPoints).toBe(0);
   await expect.poll(async () => (await surveyState(page)).phase).toBe("disabled");
-  await expect.poll(() => coloredPoints(page, false)).toBe(0);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBe(0);
   await expect(canvas).toHaveAttribute("data-region-identity", "original");
 });

@@ -1,7 +1,7 @@
 import { Fragment } from "react";
 import { Layers3 } from "lucide-react";
 import { Button } from "./button";
-import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./dropdown-menu";
+import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "./dropdown-menu";
 import { DEFAULT_DIGITAL_TWIN_MAP_DISPLAY_SETTINGS, type DigitalTwinMapDisplaySettings } from "./digital-twin-map-toolbar";
 import { surfaceThemeClassName, type SurfaceTheme } from "../lib/surface-theme";
 
@@ -28,9 +28,8 @@ export interface DigitalTwinSurveyVisibility {
 export interface DigitalTwinSurveyControls {
   visibility: DigitalTwinSurveyVisibility;
   onVisibilityChange(value: DigitalTwinSurveyVisibility): void;
-  view: "full" | "crowns";
-  fullScanLabel?: string;
-  onViewChange(value: "full" | "crowns"): void;
+  includeGroundScan: boolean;
+  onIncludeGroundScanChange(value: boolean): void;
   name?: string;
   status: string;
   attribution?: string;
@@ -50,11 +49,11 @@ function SurveySection({ survey }: { survey: DigitalTwinSurveyControls }) {
     </div>
     {([["pointCloud", "Point cloud"], ["trees", "Segmented trees"], ["poles", "Measured poles"], ["lines", "Conductor lines"]] as const).map(([key, label]) =>
       <DropdownMenuCheckboxItem key={key} className="min-h-11 rounded-lg" checked={survey.visibility[key]} onSelect={event => event.preventDefault()} onCheckedChange={checked => survey.onVisibilityChange({ ...survey.visibility, [key]: checked === true })}>{label}</DropdownMenuCheckboxItem>)}
-    <DropdownMenuLabel>Point-cloud view</DropdownMenuLabel>
-    <DropdownMenuRadioGroup value={survey.view} onValueChange={value => { if (value === "full" || value === "crowns") survey.onViewChange(value); }}>
-      <DropdownMenuRadioItem value="full" className="min-h-11 rounded-lg" onSelect={event => event.preventDefault()}>{survey.fullScanLabel ?? "Full scan"}</DropdownMenuRadioItem>
-      <DropdownMenuRadioItem value="crowns" className="min-h-11 rounded-lg" onSelect={event => event.preventDefault()}>Tree crowns</DropdownMenuRadioItem>
-    </DropdownMenuRadioGroup>
+    <DropdownMenuCheckboxItem className="min-h-11 rounded-lg" checked={survey.includeGroundScan}
+      disabled={!survey.visibility.pointCloud || !survey.name}
+      onSelect={event => event.preventDefault()} onCheckedChange={checked => survey.onIncludeGroundScanChange(checked === true)}>
+      Include ground scan
+    </DropdownMenuCheckboxItem>
     {survey.onFocus ? <DropdownMenuItem className="min-h-11 rounded-lg" disabled={survey.focusDisabled} onSelect={survey.onFocus}>Focus on survey</DropdownMenuItem> : null}
     {survey.onRetry ? <DropdownMenuItem className="min-h-11 rounded-lg" onSelect={survey.onRetry}>Retry survey</DropdownMenuItem> : null}
     {survey.attribution ? <p className="max-w-72 px-2 py-2 text-xs text-muted-foreground">{survey.attribution}</p> : null}
