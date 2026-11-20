@@ -2,6 +2,7 @@ import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { DigitalTwinAsset, DigitalTwinPowerLineAsset, DigitalTwinPowerPoleAsset, DigitalTwinTreeAsset } from "../../../../lib/digital-twin-assets";
 import { TwinLocalFrame } from "../camera";
 import type { TwinCoordinate } from "../types";
+import { assetSceneId, IMPORTED_POSITION, type TwinSceneObjectId, type TwinSceneOffset } from "../object-position";
 
 export type TwinSegmentedTreeAsset = DigitalTwinTreeAsset & { segmentation: NonNullable<DigitalTwinTreeAsset["segmentation"]> };
 export type TwinNetworkAsset = DigitalTwinPowerPoleAsset | DigitalTwinPowerLineAsset | TwinSegmentedTreeAsset;
@@ -95,6 +96,106 @@ export function conductorPaths(frame: TwinLocalFrame, asset: DigitalTwinPowerLin
   return asset.conductorOffsetsM.map(offset => points.map(point =>
     point.add(lateralAxis.scale(offset.lateral)).add(new Vector3(0, offset.vertical, 0)),
   ));
+}
+
+function pathLengths(path: readonly Vector3[]) {
+  const lengths = [0];
+  for (let index = 1; index < path.length; index++) {
+    lengths.push(lengths[index - 1] + Vector3.Distance(path[index - 1], path[index]));
+  }
+  return lengths;
+}
+
+/** Apply local preview translations to imported paths without changing their samples or anchors. */
+export function previewConductorPaths(
+  frame: TwinLocalFrame,
+  asset: DigitalTwinPowerLineAsset,
+  offsets: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>,
+): Vector3[][] {
+  const paths = conductorPaths(frame, asset);
+  const span = offsets.get(assetSceneId(asset.assetId));
+  const supportOffsets = asset.supportIds?.map(id => offsets.get(assetSceneId(id)));
+  if (!supportOffsets?.some(Boolean)) {
+    if (!span) return paths;
+    for (const path of paths) {
+      for (const point of path) point.addInPlaceFromFloats(span.east, span.up, span.north);
+    }
+    return paths;
+  }
+
+  const firstAnchor = networkPoint(frame, asset.coordinates[0]);
+  const spanOffset = span ?? IMPORTED_POSITION;
+  for (const path of paths) {
+    const reversed = Vector3.DistanceSquared(path[0], firstAnchor) > Vector3.DistanceSquared(path[path.length - 1], firstAnchor);
+    const from = supportOffsets[reversed ? 1 : 0] ?? IMPORTED_POSITION;
+    const to = supportOffsets[reversed ? 0 : 1] ?? IMPORTED_POSITION;
+    const lengths = pathLengths(path);
+    const length = lengths[path.length - 1];
+    for (let index = 0; index < path.length; index++) {
+      const t = length > 0 ? lengths[index] / length : index / Math.max(1, path.length - 1);
+      path[index].addInPlaceFromFloats(
+        spanOffset.east + from.east + (to.east - from.east) * t,
+        spanOffset.up + from.up + (to.up - from.up) * t,
+        spanOffset.north + from.north + (to.north - from.north) * t,
+      );
+    }
+  }
+  return paths;
+}
+
+const wrapLongitude = (longitude: number) => ((longitude + 180) % 360 + 360) % 360 - 180;
+const finiteCoordinate = (coordinate: TwinCoordinate) =>
+  Number.isFinite(coordinate.longitude) && Number.isFinite(coordinate.latitude) && Number.isFinite(coordinate.elevation);
+
+/** Frame the visible preview and anchor selection halfway along one displayed path. */
+export function previewConductorFrame(
+  asset: DigitalTwinPowerLineAsset,
+  offsets: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>,
+) {
+  const anchor = asset.coordinates[0];
+  const frame = new TwinLocalFrame({ longitude: anchor.lon, latitude: anchor.lat, elevation: anchor.elevationM });
+  const paths = previewConductorPaths(frame, asset, offsets);
+  const path = paths.find(points => points.length > 0);
+  if (!path) return undefined;
+
+  const lengths = pathLengths(path);
+  const half = lengths[path.length - 1] / 2;
+  let midpoint = path[0];
+  for (let index = 1; index < path.length; index++) {
+    if (lengths[index] < half) continue;
+    const edgeLength = lengths[index] - lengths[index - 1];
+    midpoint = Vector3.Lerp(path[index - 1], path[index], edgeLength > 0 ? (half - lengths[index - 1]) / edgeLength : 0);
+    break;
+  }
+  const center = frame.toCoordinate(midpoint);
+  if (!finiteCoordinate(center)) return undefined;
+  let west = center.longitude, east = center.longitude, south = center.latitude, north = center.latitude;
+  for (const conductor of paths) {
+    for (const point of conductor) {
+      const coordinate = frame.toCoordinate(point);
+      if (!finiteCoordinate(coordinate)) return undefined;
+      const longitude = center.longitude + wrapLongitude(coordinate.longitude - center.longitude);
+      west = Math.min(west, longitude);
+      east = Math.max(east, longitude);
+      south = Math.min(south, coordinate.latitude);
+      north = Math.max(north, coordinate.latitude);
+    }
+  }
+  const offset = offsets.get(assetSceneId(asset.assetId)) ?? IMPORTED_POSITION;
+  const importedPoint = frame.toCoordinate(midpoint.subtract(new Vector3(offset.east, offset.up, offset.north)));
+  if (!finiteCoordinate(importedPoint)) return undefined;
+  const padding = 0.00006;
+  const coversGlobe = east - west + padding * 2 >= 360;
+  return {
+    bounds: {
+      west: coversGlobe ? -180 : wrapLongitude(west - padding),
+      east: coversGlobe ? 180 : wrapLongitude(east + padding),
+      south: Math.max(-90, south - padding),
+      north: Math.min(90, north + padding),
+    },
+    elevation: center.elevation,
+    importedPoint,
+  };
 }
 
 /** Absolute native-point envelope, independent of inventory height/canopy estimates. */

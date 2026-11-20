@@ -26,7 +26,7 @@ export function TwinScene({
   regionId, bounds, theme, viewMode, onReady, onError,
   networkAssets = EMPTY_NETWORK_ASSETS, assetPhase = "unassigned",
   surveyVisibility = DEFAULT_DIGITAL_TWIN_SURVEY_VISIBILITY, pointCloudDataset = null, pointCloudRetryGeneration = 0, onPointCloudStatus, onInitialSurveyFrame,
-  objectOffsets = EMPTY_SCENE_OFFSETS, selectedObject = null, moveSelectedObject = false, onObjectSelect, onAssetHover, onObjectMove, onObjectMoveCancel,
+  objectOffsets = EMPTY_SCENE_OFFSETS, selectedObject = null, measurement = null, moveSelectedObject = false, onObjectSelect, onAssetHover, onObjectMove, onObjectMoveCancel,
   imagerySource = null, onImageryStatus, imageryRetryGeneration = 0,
   basemap = "satellite", referenceSource = null, referenceSettings = DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS,
   referenceRetryGeneration = 0, onReferenceStatus,
@@ -326,6 +326,10 @@ export function TwinScene({
   }, [objectOffsets]);
 
   useEffect(() => {
+    runtimeRef.current?.network.setMeasurement(measurement);
+  }, [measurement]);
+
+  useEffect(() => {
     runtimeRef.current?.network.setVisibility(surveyVisibility);
     runtimeRef.current?.pointCloud?.setVisible(surveyVisibility.pointCloud);
   }, [surveyVisibility]);
@@ -493,12 +497,14 @@ export function TwinScene({
       tokenColor(canvasRef.current, "--dt-survey-pole"), tokenColor(canvasRef.current, "--dt-survey-conductor"), tokenColor(canvasRef.current, "--dt-survey-tree"),
       tokenColor(canvasRef.current, "--dt-survey-tree-trunk"),
     );
+    if (canvasRef.current) runtimeRef.current?.network.setMeasurementColor(tokenColor(canvasRef.current, "--primary"));
     if (canvasRef.current) runtimeRef.current?.objectInteractions.setColors(tokenColor(canvasRef.current, "--primary"), tokenColor(canvasRef.current, "--foreground"));
   }, [theme]);
 
   return <canvas
     ref={canvasRef}
     data-testid="twin-scene"
+    data-measured-assets={measurement?.assetIds.join(" ")}
     data-network-state={JSON.stringify({ phase: assetPhase, visibility: surveyVisibility, trees: networkAssets.filter(asset => asset.kind === "tree").length, poles: networkAssets.filter(asset => asset.kind === "power_pole").length, lines: networkAssets.filter(asset => asset.kind === "power_line").length })}
     tabIndex={0}
     aria-label="Digital twin scene. Select an object to inspect it. Drag empty space to pan; right-drag or Ctrl-drag to rotate and tilt; scroll or double-click to zoom. Arrow keys pan, Shift and arrows orbit, plus and minus zoom, N resets north."

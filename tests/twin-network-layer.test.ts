@@ -3,12 +3,13 @@ import { test } from "node:test";
 import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { Scene } from "@babylonjs/core/scene";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
+import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Ray } from "@babylonjs/core/Culling/ray";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import fixtures from "./fixtures/twin-network-assets.json";
 import { fetchDigitalTwinAssets } from "../apps/geolibre-desktop/src/lib/digital-twin-assets";
-import { createTwinCamera } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
-import { conductorPaths, networkPoint, selectTwinNetworkAssets, surveyNeighborhood } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-geometry";
+import { createTwinCamera, TwinLocalFrame } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
+import { conductorPaths, networkPoint, previewConductorFrame, previewConductorPaths, selectTwinNetworkAssets, surveyNeighborhood } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-geometry";
 import { createNetworkLayer } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-layer";
 import { assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, setSceneOffset } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/object-position";
 
@@ -82,6 +83,85 @@ test("attached conductors keep interior curve points when the path reaches both 
   } finally { f.dispose(); }
 });
 
+test("shared span preview moves its support endpoints and blends their offsets along the imported arc", async () => {
+  const f = await fixture();
+  try {
+    const asset = f.assets.find(asset => asset.kind === "power_line" && asset.supportIds)!;
+    const [west, east] = asset.coordinates;
+    const midpoint = { lon: west.lon * 0.75 + east.lon * 0.25, lat: west.lat, elevationM: 1704 };
+    const span = { ...asset, measuredPath: [west, midpoint, east] };
+    const frame = f.navigation.getFrame();
+    const [imported] = conductorPaths(frame, span);
+    const westOffset = new Vector3(2, 8, 3);
+    const eastOffset = new Vector3(-1, 2, 6);
+    const spanOffset = new Vector3(0.5, -1, 1.25);
+    const offsets = new Map([
+      [assetSceneId(asset.supportIds![0]), { east: westOffset.x, up: westOffset.y, north: westOffset.z }],
+      [assetSceneId(asset.supportIds![1]), { east: eastOffset.x, up: eastOffset.y, north: eastOffset.z }],
+      [assetSceneId(asset.assetId), { east: spanOffset.x, up: spanOffset.y, north: spanOffset.z }],
+    ]);
+    const [preview] = previewConductorPaths(frame, span, offsets);
+    const firstLength = Vector3.Distance(imported[0], imported[1]);
+    const length = firstLength + Vector3.Distance(imported[1], imported[2]);
+    const expected = [
+      imported[0].add(westOffset).add(spanOffset),
+      imported[1].add(Vector3.Lerp(westOffset, eastOffset, firstLength / length)).add(spanOffset),
+      imported[2].add(eastOffset).add(spanOffset),
+    ];
+    for (let i = 0; i < expected.length; i++) assert.ok(Vector3.Distance(preview[i], expected[i]) < 1e-8);
+    const [reversed] = previewConductorPaths(frame, { ...span, measuredPath: [...span.measuredPath].reverse() }, offsets);
+    for (let i = 0; i < expected.length; i++) assert.ok(Vector3.Distance(reversed[i], expected[expected.length - i - 1]) < 1e-8);
+    const [independent] = previewConductorPaths(frame, { ...span, supportIds: null }, offsets);
+    for (let i = 0; i < expected.length; i++) assert.ok(Vector3.Distance(independent[i], imported[i].add(spanOffset)) < 1e-8);
+    assert.deepEqual(previewConductorPaths(frame, span, EMPTY_SCENE_OFFSETS), [imported]);
+  } finally { f.dispose(); }
+});
+
+test("span framing brackets the displayed midpoint after support and direct span moves", async () => {
+  const f = await fixture();
+  try {
+    const asset = f.assets.find(asset => asset.kind === "power_line" && asset.supportIds)!;
+    const [west, east] = asset.coordinates;
+    const span = { ...asset, measuredPath: [west, { lon: west.lon + (east.lon - west.lon) / 4, lat: west.lat, elevationM: 1704 }, east] };
+    const spanOffset = { east: 2, up: 1, north: 3 };
+    const offsets = new Map([
+      [assetSceneId(asset.supportIds![0]), { east: 0, up: 7, north: 15 }],
+      [assetSceneId(asset.assetId), spanOffset],
+    ]);
+    const framing = previewConductorFrame(span, offsets);
+    assert.ok(framing);
+    const local = new TwinLocalFrame({ longitude: west.lon, latitude: west.lat, elevation: west.elevationM });
+    const [[start, middle, end]] = previewConductorPaths(local, span, offsets);
+    const firstLength = Vector3.Distance(start, middle);
+    const secondLength = Vector3.Distance(middle, end);
+    const expected = Vector3.Lerp(middle, end, (secondLength - firstLength) / (secondLength * 2));
+    const shown = local.toWorld(framing.importedPoint).addInPlaceFromFloats(spanOffset.east, spanOffset.up, spanOffset.north);
+    assert.ok(Vector3.Distance(shown, expected) < 1e-6);
+    assert.ok(Math.abs(framing.elevation - local.toCoordinate(expected).elevation) < 1e-6);
+    for (const point of [start, middle, end].map(point => local.toCoordinate(point))) {
+      assert.ok(framing.bounds.west < point.longitude && point.longitude < framing.bounds.east);
+      assert.ok(framing.bounds.south < point.latitude && point.latitude < framing.bounds.north);
+    }
+  } finally { f.dispose(); }
+});
+
+test("preview span bounds wrap the date line and clamp at the geographic poles", async () => {
+  const f = await fixture();
+  try {
+    const asset = f.assets.find(asset => asset.kind === "power_line" && asset.supportIds)!;
+    const bounds = previewConductorFrame({
+      ...asset,
+      coordinates: [{ lon: 179.999, lat: 89.99997, elevationM: 500 }, { lon: -179.999, lat: 89.99997, elevationM: 505 }],
+      measuredPath: null,
+    }, EMPTY_SCENE_OFFSETS)?.bounds;
+    assert.ok(bounds);
+    assert.equal(bounds.north, 90);
+    assert.ok(bounds.west > 179.9 && bounds.east < -179.9);
+    f.navigation.controller.focusBounds(bounds);
+    assert.ok(f.navigation.camera.radius < 100);
+  } finally { f.dispose(); }
+});
+
 test("the survey opening frames its supported spans and uses imported pole elevations", async () => {
   const f = await fixture();
   try {
@@ -114,13 +194,20 @@ test("picking selects a specific conductor and position edits move and restore i
     const offsets = setSceneOffset(EMPTY_SCENE_OFFSETS, fragmentId, { east: 2, north: 0, up: 10 });
     const withPole = setSceneOffset(offsets, poleId, { east: 0, north: 3, up: 2 });
     f.layer.setOffsets(withPole);
-    assert.equal(pick(0, 13), spanId);
+    assert.equal(pick(0, 13), undefined);
+    assert.equal(pick(0, 14), spanId);
     assert.equal(pick(2, 18), fragmentId);
     assert.equal(pick(0, 8), undefined);
     const moved = f.scene.getMeshByName("network-pole:survey-pole-west")!;
     assert.equal(moved.position.y, 8);
     assert.equal(moved.position.z > 2.9, true);
     assert.equal(f.scene.getMeshByName("network-conductors"), lines);
+    const stroke = f.scene.getMeshByName("network-conductor-strokes")!;
+    const strokePositions = stroke.getVerticesData(VertexBuffer.PositionKind)!;
+    const pickingPositions = lines.getVerticesData(VertexBuffer.PositionKind)!;
+    for (let index = 0; index < pickingPositions.length / 3; index++) {
+      assert.ok(Vector3.Distance(Vector3.FromArray(strokePositions, index * 6), Vector3.FromArray(pickingPositions, index * 3)) < 1e-5);
+    }
     const restored = setSceneOffset(withPole, fragmentId, IMPORTED_POSITION);
     f.layer.setOffsets(restored);
     assert.equal(pick(0, 8), fragmentId);
@@ -128,8 +215,52 @@ test("picking selects a specific conductor and position edits move and restore i
     assert.equal(moved.position.y, 8);
     f.layer.setOffsets(EMPTY_SCENE_OFFSETS);
     assert.equal(moved.position.y, 6);
+    assert.equal(pick(0, 13), spanId);
+
+    f.layer.setOffsets(withPole);
+    f.navigation.controller.focusLocation({ longitude: -105.2501, latitude: 39.75, elevation: 1695 });
+    f.layer.update();
+    const rebasedPositions = f.scene.getMeshByName("network-conductors")!.getVerticesData(VertexBuffer.PositionKind)!;
+    const movedTop = f.scene.getMeshByName("network-pole-head:survey-pole-west")!.position;
+    assert.ok(Vector3.Distance(Vector3.FromArray(rebasedPositions), movedTop) < 1e-5);
+    assert.equal(movedTop.y, 19);
     f.layer.setVisibility({ trees: true, treeBounds: false, poles: true, lines: false });
     assert.equal(pick(0, 8), undefined);
+  } finally { f.dispose(); }
+});
+
+test("3D measurement marks endpoints, rebases and clears with selection or layer visibility", async () => {
+  const f = await fixture();
+  try {
+    f.layer.setAssets(f.assets);
+    const start = { longitude: -105.25, latitude: 39.75, elevation: 1703 };
+    const end = { longitude: -105.24997, latitude: 39.7501, elevation: 1710 };
+    const color = new Color3(0.1, 0.2, 0.3);
+    f.layer.setMeasurementColor(color);
+    f.layer.setMeasurement({ start, end, assetIds: [assetSceneId("survey-pole-west"), assetSceneId("survey-span")] });
+    const mesh = f.scene.getMeshByName("network-measurement")!;
+    assert.equal(mesh.isEnabled(), true);
+    assert.equal(mesh.isPickable, false);
+    assert.deepEqual("color" in mesh && mesh.color, color);
+    function assertEndpoints() {
+      const points = mesh.getVerticesData(VertexBuffer.PositionKind)!;
+      assert.equal(points.length, 42, "one segment and three endpoint strokes at each end");
+      const frame = f.navigation.getFrame();
+      assert.ok(Vector3.Distance(Vector3.FromArray(points), frame.toWorld(start)) < 1e-5);
+      assert.ok(Vector3.Distance(Vector3.FromArray(points, 3), frame.toWorld(end)) < 1e-5);
+    }
+    assertEndpoints();
+    f.navigation.controller.focusLocation({ longitude: -105.2501, latitude: 39.75, elevation: 1697 });
+    f.layer.update();
+    assertEndpoints();
+    f.layer.setVisibility({ trees: true, treeBounds: false, poles: true, lines: false });
+    assert.equal(mesh.isEnabled(), false);
+    f.layer.setVisibility({ trees: true, treeBounds: false, poles: true, lines: true });
+    assert.equal(mesh.isEnabled(), true);
+    f.layer.setMeasurement(null);
+    assert.equal(mesh.isEnabled(), false);
+    f.layer.dispose();
+    assert.equal(f.scene.getMeshByName("network-measurement"), null);
   } finally { f.dispose(); }
 });
 

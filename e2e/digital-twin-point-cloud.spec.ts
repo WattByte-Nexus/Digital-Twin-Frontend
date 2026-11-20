@@ -413,6 +413,87 @@ test("scene objects expose source metadata and preview positions can be restored
   await expect(pole.getByText("Imported position")).toBeVisible();
 });
 
+test("asset relationships link supports and keep imported and preview gaps on a selected pair", async ({ page }) => {
+  await installSurvey(page, { withAssets: true });
+  await focusSurvey(page);
+  const canvas = page.getByTestId("twin-scene");
+  const span = page.getByRole("complementary", { name: "Measured span", exact: true });
+  const tree = page.getByRole("complementary", { name: "Tree 1", exact: true });
+  const westPole = page.getByRole("complementary", { name: "survey-pole-west", exact: true });
+
+  await page.getByRole("button", { name: "Scene objects", exact: true }).click();
+  await page.getByRole("combobox", { name: "Search scene objects" }).fill("survey-span");
+  await page.getByRole("option", { name: /Measured span/ }).click();
+  await expect(span.getByText("Supporting pole", { exact: true })).toHaveCount(2);
+  await expect(span.getByRole("button", { name: "Inspect survey-pole-east", exact: true })).toBeVisible();
+  await span.getByRole("button", { name: "Inspect survey-pole-west", exact: true }).press("Enter");
+  await expect(westPole.getByText("Attached span", { exact: true })).toBeVisible();
+  await expect(westPole.getByRole("heading", { name: "survey-pole-west", exact: true })).toBeFocused();
+  await expect.poll(async () => (await cameraState(page)).target?.longitude).toBeCloseTo(-105.2504, 5);
+  await westPole.getByRole("button", { name: "Move", exact: true }).click();
+  await expect(westPole.getByText("Attached conductor ends follow the pole.")).toBeVisible();
+  await westPole.getByRole("button", { name: "Inspect Measured span", exact: true }).click();
+  await expect(span.getByText("Gaps are estimated from crown bounds.")).toBeVisible();
+
+  const measureTree = span.getByRole("button", { name: "Measure Tree 1", exact: true });
+  const pair = span.getByRole("listitem").filter({ has: page.getByRole("button", { name: "Measure Tree 1", exact: true }) });
+  const imported = pair.getByText("Imported gap", { exact: true }).locator("..").getByRole("definition");
+  const preview = pair.getByText("Preview gap", { exact: true }).locator("..").getByRole("definition");
+  const gap = "41.81 m";
+  await expect(imported).toHaveText(gap);
+  await expect(preview).toHaveText(gap);
+  await expect(measureTree).toHaveAttribute("aria-pressed", "true");
+  const pairIds = "asset:survey-span asset:survey-tree-1";
+  await expect(canvas).toHaveAttribute("data-measured-assets", pairIds);
+  await expect.poll(async () => (await cameraState(page)).target?.longitude).toBeCloseTo(-105.24999, 6);
+  const framed = await cameraState(page);
+
+  await measureTree.press("Space");
+  await expect(measureTree).toHaveAttribute("aria-pressed", "false");
+  await expect(canvas).not.toHaveAttribute("data-measured-assets", /.+/);
+  await measureTree.press("Enter");
+  await expect(measureTree).toHaveAttribute("aria-pressed", "true");
+  await expect(canvas).toHaveAttribute("data-measured-assets", pairIds);
+  expect(await cameraState(page)).toEqual(framed);
+
+  await span.getByRole("button", { name: "Move", exact: true }).click();
+  const up = span.getByRole("spinbutton", { name: "Up offset (m)" });
+  await up.fill("10");
+  await up.press("Enter");
+  await expect(preview).not.toHaveText(gap);
+  await expect(imported).toHaveText(gap);
+  await expect(canvas).toHaveAttribute("data-measured-assets", pairIds);
+  await span.getByRole("button", { name: "Reset position", exact: true }).click();
+  await expect(preview).toHaveText(gap);
+
+  await page.getByRole("button", { name: "Map layers", exact: true }).click();
+  const trees = page.getByRole("menuitemcheckbox", { name: "Segmented trees", exact: true });
+  await trees.click();
+  await expect(trees).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(canvas).not.toHaveAttribute("data-measured-assets", /.+/);
+  await expect(measureTree).toHaveAttribute("aria-pressed", "false");
+  await measureTree.press("Enter");
+  await expect(canvas).toHaveAttribute("data-measured-assets", pairIds);
+  await span.getByRole("button", { name: "Inspect Tree 1", exact: true }).click();
+  await expect(tree.getByRole("heading", { name: "Nearby assets", exact: true })).toBeVisible();
+  const measureEastPole = tree.getByRole("button", { name: "Measure survey-pole-east", exact: true });
+  await expect(measureEastPole).toHaveAttribute("aria-pressed", "true");
+  await expect(tree.getByRole("button", { name: "Measure Measured span", exact: true })).toBeVisible();
+  await expect.poll(async () => (await cameraState(page)).target?.longitude).toBeCloseTo(-105.24968, 6);
+
+  await tree.getByRole("button", { name: "Move", exact: true }).click();
+  await expect(tree.getByText("The crown model moves. Survey points stay where they were captured.")).toBeVisible();
+  const east = tree.getByRole("spinbutton", { name: "East offset (m)" });
+  await east.fill("-62");
+  await east.press("Enter");
+  await expect(tree.getByRole("button", { name: "Measure survey-pole-west", exact: true })).toBeVisible();
+  await expect(measureEastPole).toHaveAttribute("aria-pressed", "true");
+  await expect(canvas).toHaveAttribute("data-measured-assets", "asset:survey-tree-1 asset:survey-pole-east");
+  await tree.getByRole("button", { name: "Reset position", exact: true }).click();
+  await expect(tree.getByRole("button", { name: "Measure survey-pole-west", exact: true })).toHaveCount(0);
+});
+
 test("hover highlights a visible asset without selecting it and clears on leave or hide", async ({ page }) => {
   await installSurvey(page, { withAssets: true });
   await focusSurvey(page);

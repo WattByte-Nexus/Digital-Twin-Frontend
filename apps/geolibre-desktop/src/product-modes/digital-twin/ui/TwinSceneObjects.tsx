@@ -1,12 +1,13 @@
 import {
   Badge, Button, Card, CardAction, CardContent, CardHeader, CardTitle, Command, CommandEmpty,
   CommandInput, CommandItem, CommandList, Input, Popover, PopoverContent, PopoverTrigger, PropertyRow,
-  Separator, surfaceThemeClassName, type SurfaceTheme,
+  Separator, Toggle, surfaceThemeClassName, type SurfaceTheme,
 } from "@geolibre/ui";
-import { Box, Check, LoaderCircle, Move, RotateCcw, ScanLine, X } from "lucide-react";
+import { Box, Check, Focus, LoaderCircle, Move, RotateCcw, Ruler, ScanLine, X } from "lucide-react";
 import type { DigitalTwinSurveyVisibility } from "@geolibre/ui";
 import { useId, useRef, useState } from "react";
 import type { DigitalTwinReadyPointCloudDataset } from "../../../lib/digital-twin-point-cloud";
+import type { TwinAssetRelationships } from "../scene/assets/asset-relationships";
 import type { TwinNetworkAsset } from "../scene/assets/network-geometry";
 import type { PointCloudDisplaySampling } from "../scene/point-cloud/geometry";
 import {
@@ -164,6 +165,90 @@ export function TwinSceneObjectPicker({
 const meters = (value: number) => `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} m`;
 const location = (longitude: number, latitude: number) => `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
 
+interface SceneRelationshipsActions {
+  measuredAssetId?: string;
+  onMeasureAsset?: (assetId: string) => void;
+  onInspectAsset?: (asset: TwinNetworkAsset) => void;
+}
+
+function InspectAssetButton({ asset, onInspectAsset }: Pick<SceneRelationshipsActions, "onInspectAsset"> & { asset: TwinNetworkAsset }) {
+  if (!onInspectAsset) return null;
+  return (
+    <Button type="button" variant="ghost" size="sm" className="min-h-11 min-w-11 px-2 motion-safe:active:scale-[0.97]"
+      aria-label={`Inspect ${objectTitle(asset)}`} onClick={() => onInspectAsset(asset)}>
+      <Focus aria-hidden="true" className="size-3.5" /> Inspect
+    </Button>
+  );
+}
+
+function SceneAssetRelationships({
+  relationships, measuredAssetId, onMeasureAsset, onInspectAsset,
+}: SceneRelationshipsActions & { relationships: TwinAssetRelationships }) {
+  const estimateId = useId();
+  return (
+    <section className="space-y-3 py-3">
+      <h3 className="text-sm font-semibold">Relationships</h3>
+      {relationships.topology.length > 0 ? (
+        <div className="space-y-1">
+          <h4 className="text-xs font-medium text-muted-foreground">Network connections</h4>
+          <ul className="divide-y" role="list">
+            {relationships.topology.map(({ kind, asset }) => (
+              <li key={asset.assetId} className="flex items-center justify-between gap-1">
+                <div className="min-w-0 break-words text-xs">
+                  <p className="font-medium">{objectTitle(asset)}</p>
+                  <p className="text-muted-foreground">{kind === "support" ? "Supporting pole" : "Attached span"}</p>
+                </div>
+                <InspectAssetButton asset={asset} onInspectAsset={onInspectAsset} />
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+      {relationships.nearest.length > 0 ? (
+        <div className="space-y-1">
+          <h4 className="text-xs font-medium text-muted-foreground">Nearby assets</h4>
+          <p id={estimateId} className="text-xs leading-relaxed text-muted-foreground">Gaps are estimated from crown bounds.</p>
+          <ul className="divide-y" role="list">
+            {relationships.nearest.map(({ asset, imported, current }) => {
+              const measured = measuredAssetId === asset.assetId;
+              const title = objectTitle(asset);
+              return (
+                <li key={asset.assetId} className="space-y-1 pb-2">
+                  <div className="flex items-center justify-between gap-1">
+                    <p className="min-w-0 break-words text-xs font-medium">{title}</p>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      {onMeasureAsset ? (
+                        <Toggle type="button" size="sm" variant="outline" pressed={measured}
+                          className="min-h-11 min-w-11 gap-1 px-2 text-xs data-[state=on]:border-primary motion-safe:active:scale-[0.97]"
+                          aria-label={`Measure ${title}`} aria-describedby={estimateId}
+                          onPressedChange={() => onMeasureAsset(asset.assetId)}>
+                          {measured ? <Check aria-hidden="true" className="size-3.5" /> : <Ruler aria-hidden="true" className="size-3.5" />}
+                          Measure
+                        </Toggle>
+                      ) : null}
+                      <InspectAssetButton asset={asset} onInspectAsset={onInspectAsset} />
+                    </div>
+                  </div>
+                  <dl className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+                    <div>
+                      <dt className="text-muted-foreground">Imported gap</dt>
+                      <dd className="font-medium">{meters(imported.distanceM)}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-muted-foreground">Preview gap</dt>
+                      <dd className="font-medium">{meters(current.distanceM)}</dd>
+                    </div>
+                  </dl>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
 function SceneObjectMetadata({ object, sampling }: { object: SceneObject; sampling?: PointCloudDisplaySampling }) {
   return (
     <dl className="divide-y">
@@ -222,13 +307,16 @@ const POSITION_AXES = [
 ] as const;
 
 export function TwinSceneProperties({
-  object, sampling, offset, moving, modified, onMoveModeChange, onOffsetChange, onReset, onClose,
-}: {
+  object, sampling, offset, moving, modified, relationships, measuredAssetId, titleRef,
+  onMeasureAsset, onInspectAsset, onMoveModeChange, onOffsetChange, onReset, onClose,
+}: SceneRelationshipsActions & {
   object: SceneObject;
   sampling?: PointCloudDisplaySampling;
   offset: TwinSceneOffset;
   moving: boolean;
   modified: boolean;
+  relationships?: TwinAssetRelationships;
+  titleRef?: (heading: HTMLHeadingElement | null) => void;
   onMoveModeChange: (moving: boolean) => void;
   onOffsetChange: (offset: TwinSceneOffset) => void;
   onReset: () => void;
@@ -244,7 +332,10 @@ export function TwinSceneProperties({
         <CardHeader className="gap-x-2 border-b px-4 pt-3 [.border-b]:pb-3">
           <div className="min-w-0 self-center">
             <Badge variant="outline" className="mb-1">{kind}</Badge>
-            <CardTitle><h2 id={titleId} className="break-words text-sm leading-snug">{title}</h2></CardTitle>
+            <CardTitle>
+              <h2 id={titleId} ref={titleRef} tabIndex={-1}
+                className="break-words rounded-sm text-sm leading-snug focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring">{title}</h2>
+            </CardTitle>
           </div>
           <CardAction>
             <Button type="button" aria-label="Close scene properties" variant="ghost" size="icon" className="size-11" onClick={onClose}>
@@ -267,7 +358,11 @@ export function TwinSceneProperties({
             </div>
             {moving ? (
               <>
-                <p className="text-xs leading-relaxed text-muted-foreground">Drag the object in the scene or enter offsets in meters.</p>
+                <div className="space-y-1 text-xs leading-relaxed text-muted-foreground">
+                  <p>Drag the object in the scene or enter offsets in meters.</p>
+                  {kind === "Tree" ? <p>The crown model moves. Survey points stay where they were captured.</p> : null}
+                  {kind === "Pole" ? <p>Attached conductor ends follow the pole.</p> : null}
+                </div>
                 <div className="grid grid-cols-3 gap-2">
                   {POSITION_AXES.map(([axis, label]) => (
                     <label key={axis} className="min-w-0 space-y-1 text-xs text-muted-foreground">
@@ -290,6 +385,13 @@ export function TwinSceneProperties({
             </p>
           </div>
           <Separator />
+          {relationships && (relationships.topology.length > 0 || relationships.nearest.length > 0) ? (
+            <>
+              <SceneAssetRelationships relationships={relationships} measuredAssetId={measuredAssetId}
+                onMeasureAsset={onMeasureAsset} onInspectAsset={onInspectAsset} />
+              <Separator />
+            </>
+          ) : null}
           <SceneObjectMetadata object={object} sampling={sampling} />
         </CardContent>
       </Card>

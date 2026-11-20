@@ -27,6 +27,7 @@ export interface TwinSceneProps {
   networkAssets?: readonly import("./assets/network-geometry").TwinNetworkAsset[];
   objectOffsets?: ReadonlyMap<import("./object-position").TwinSceneObjectId, import("./object-position").TwinSceneOffset>;
   selectedObject?: TwinSceneSelection | null;
+  measurement?: import("./assets/measurement-layer").TwinNetworkMeasurement | null;
   moveSelectedObject?: boolean;
   onObjectSelect?(selection: TwinSceneSelection | null): void;
   onAssetHover?(id: import("./object-position").TwinSceneObjectId | null): void;

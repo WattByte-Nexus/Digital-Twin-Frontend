@@ -72,7 +72,8 @@ import { TwinScene } from "../scene/TwinScene";
 import type { TwinCoordinate, TwinSceneController, TwinSceneSelection } from "../scene/types";
 import type { PointCloudDisplaySampling } from "../scene/point-cloud/geometry";
 import { TwinLocalFrame } from "../scene/camera";
-import { surveyAssociatedAssets } from "../scene/assets/network-geometry";
+import { deriveTwinAssetRelationships } from "../scene/assets/asset-relationships";
+import { previewConductorFrame, surveyAssociatedAssets, type TwinNetworkAsset } from "../scene/assets/network-geometry";
 import {
   assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, setSceneOffset,
   type TwinSceneObjectId, type TwinSceneOffset,
@@ -87,6 +88,10 @@ import { SectionErrorBoundary } from "../../../components/common/error-boundarie
 import { RunsView } from "./views/RunsView";
 import { ScenariosView } from "./views/ScenariosView";
 import { SettingsView } from "./views/SettingsView";
+
+function assetVisibilityKey(asset: TwinNetworkAsset) {
+  return asset.kind === "tree" ? "trees" : asset.kind === "power_pole" ? "poles" : "lines";
+}
 
 export type WorkspaceTheme = "light" | "dark";
 
@@ -473,10 +478,12 @@ export function DigitalTwinMapWorkspace({
     sceneIdentity,
     offsets: EMPTY_SCENE_OFFSETS,
     selection: null as TwinSceneSelection | null,
+    // Undefined follows the nearest result. Null means the operator hid the measurement.
+    measuredAssetId: undefined as string | null | undefined,
     moving: false,
   });
   if (preview.sceneIdentity !== sceneIdentity) {
-    setPreview({ sceneIdentity, offsets: EMPTY_SCENE_OFFSETS, selection: null, moving: false });
+    setPreview({ sceneIdentity, offsets: EMPTY_SCENE_OFFSETS, selection: null, measuredAssetId: undefined, moving: false });
   }
   const selection = interactionEnabled ? preview.selection : null;
   const selectedObject = selection?.id === "survey"
@@ -484,11 +491,44 @@ export function DigitalTwinMapWorkspace({
     : selection && networkAssets.find(asset => assetSceneId(asset.assetId) === selection.id);
   const selectedOffset = selection ? preview.offsets.get(selection.id) ?? IMPORTED_POSITION : IMPORTED_POSITION;
   const hoveredAsset = hoveredAssetId ? networkAssets.find(asset => assetSceneId(asset.assetId) === hoveredAssetId) : undefined;
+  const shouldFocusRelatedInspector = useRef(false);
+  const focusRelatedInspectorTitle = useCallback((heading: HTMLHeadingElement | null) => {
+    if (!heading || !shouldFocusRelatedInspector.current) return;
+    shouldFocusRelatedInspector.current = false;
+    heading.focus({ preventScroll: true });
+  }, []);
+
+  const selectedAsset = selectedObject && "kind" in selectedObject ? selectedObject : undefined;
+  const relationships = useMemo(() => selectedAsset
+    ? deriveTwinAssetRelationships(networkAssets, selectedAsset, preview.offsets, preview.measuredAssetId ?? undefined)
+    : undefined, [networkAssets, selectedAsset, preview.offsets, preview.measuredAssetId]);
+  const measuredPair = preview.measuredAssetId === undefined
+    ? relationships?.nearest[0]
+    : relationships?.nearest.find(pair => pair.asset.assetId === preview.measuredAssetId);
+  const measurement = useMemo(() => {
+    if (!selectedAsset || !measuredPair || !surveyVisibility[assetVisibilityKey(selectedAsset)]
+      || !surveyVisibility[assetVisibilityKey(measuredPair.asset)]) return null;
+    return {
+      start: measuredPair.current.from, end: measuredPair.current.to,
+      assetIds: [assetSceneId(selectedAsset.assetId), assetSceneId(measuredPair.asset.assetId)],
+    };
+  }, [selectedAsset, measuredPair, surveyVisibility]);
+
+  function measureAsset(assetId: string) {
+    const target = relationships?.nearest.find(pair => pair.asset.assetId === assetId)?.asset;
+    if (!selectedAsset || !target) return;
+    const next = measurement && measuredPair?.asset.assetId === assetId ? null : assetId;
+    if (next) setSurveyVisibility(current => ({
+      ...current, [assetVisibilityKey(selectedAsset)]: true, [assetVisibilityKey(target)]: true,
+    }));
+    setPreview(current => ({ ...current, measuredAssetId: next }));
+  }
 
   function selectSceneObject(next: TwinSceneSelection | null) {
     setPreview(current => ({
       ...current,
       selection: next,
+      measuredAssetId: current.selection?.id === next?.id ? current.measuredAssetId : undefined,
       moving: current.selection?.id === next?.id && current.moving,
     }));
   }
@@ -497,12 +537,38 @@ export function DigitalTwinMapWorkspace({
     setPreview(current => {
       if (current.sceneIdentity !== sceneIdentity) return current;
       const offsets = setSceneOffset(current.offsets, id, offset);
-      return offsets === current.offsets ? current : { ...current, offsets };
+      return offsets === current.offsets ? current : {
+        ...current, offsets,
+        measuredAssetId: current.measuredAssetId === undefined ? measuredPair?.asset.assetId : current.measuredAssetId,
+      };
     });
   }
 
   function setSceneMoveMode(moving: boolean) {
     setPreview(current => ({ ...current, moving }));
+  }
+
+  function inspectSceneObject(id: TwinSceneObjectId, object: Parameters<typeof sceneObjectImportedPoint>[0]) {
+    const spanFrame = "kind" in object && object.kind === "power_line" ? previewConductorFrame(object, preview.offsets) : undefined;
+    const importedPoint = spanFrame?.importedPoint ?? sceneObjectImportedPoint(object, surveyCenter);
+    selectSceneObject({ id, importedPoint });
+    if ("datasetId" in object) {
+      focusSurvey();
+      return;
+    }
+    setSurveyVisibility(current => ({ ...current, [assetVisibilityKey(object)]: true }));
+    if (object.kind === "power_line") {
+      if (spanFrame) sceneControllerRef.current?.focusBounds(spanFrame.bounds, spanFrame.elevation);
+      return;
+    }
+    const frame = new TwinLocalFrame(importedPoint);
+    const offset = preview.offsets.get(id) ?? IMPORTED_POSITION;
+    const coordinate = frame.toCoordinate(new Vector3(offset.east, offset.up, offset.north));
+    const { longitude, latitude } = coordinate;
+    sceneControllerRef.current?.focusBounds({
+      west: longitude - 0.00012, south: latitude - 0.00012,
+      east: longitude + 0.00012, north: latitude + 0.00012,
+    }, coordinate.elevation);
   }
 
   function showSurveySurface() {
@@ -862,6 +928,7 @@ export function DigitalTwinMapWorkspace({
         networkAssets={networkAssets}
         assetPhase={sceneAssets.phase}
         objectOffsets={interactionEnabled ? preview.offsets : EMPTY_SCENE_OFFSETS}
+        measurement={measurement}
         selectedObject={selectedObject ? selection : null}
         moveSelectedObject={interactionEnabled && preview.moving}
         onObjectSelect={interactionEnabled ? selectSceneObject : undefined}
@@ -919,6 +986,14 @@ export function DigitalTwinMapWorkspace({
               offset={selectedOffset}
               moving={preview.moving}
               modified={preview.offsets.has(selection.id)}
+              relationships={relationships}
+              measuredAssetId={measurement ? measuredPair?.asset.assetId : undefined}
+              titleRef={focusRelatedInspectorTitle}
+              onMeasureAsset={measureAsset}
+              onInspectAsset={asset => {
+                shouldFocusRelatedInspector.current = true;
+                inspectSceneObject(assetSceneId(asset.assetId), asset);
+              }}
               onMoveModeChange={setSceneMoveMode}
               onOffsetChange={offset => moveSceneObject(selection.id, offset)}
               onReset={() => moveSceneObject(selection.id, IMPORTED_POSITION)}
@@ -1095,24 +1170,7 @@ export function DigitalTwinMapWorkspace({
                       <TwinSceneObjectPicker assets={networkAssets} survey={survey.dataset} theme={activeThemeMode}
                         modifiedCount={preview.offsets.size}
                         onResetAll={() => setPreview(current => ({ ...current, offsets: EMPTY_SCENE_OFFSETS, moving: false }))}
-                        onSelect={(id, object) => {
-                          const importedPoint = sceneObjectImportedPoint(object, surveyCenter);
-                          selectSceneObject({ id, importedPoint });
-                          if ("datasetId" in object) {
-                            focusSurvey();
-                            return;
-                          }
-                          const layer = object.kind === "tree" ? "trees" : object.kind === "power_pole" ? "poles" : "lines";
-                          setSurveyVisibility(current => ({ ...current, [layer]: true }));
-                          const offset = preview.offsets.get(id) ?? IMPORTED_POSITION;
-                          const coordinate = new TwinLocalFrame(importedPoint).toCoordinate(new Vector3(offset.east, offset.up, offset.north));
-                          const { longitude, latitude } = coordinate;
-                          sceneControllerRef.current?.focusBounds({
-                            west: longitude - 0.00012, south: latitude - 0.00012,
-                            east: longitude + 0.00012, north: latitude + 0.00012,
-                          });
-                          sceneControllerRef.current?.focusLocation(coordinate);
-                        }}
+                        onSelect={inspectSceneObject}
                       />
                     ) : null}
                     <SceneCameraControls
