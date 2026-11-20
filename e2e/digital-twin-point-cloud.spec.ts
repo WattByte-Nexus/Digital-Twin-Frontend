@@ -48,7 +48,7 @@ function pointTile(crowns: boolean): Buffer {
   return buffer;
 }
 
-async function installSurvey(page: Page, options: { failTiles?: boolean; withAssets?: boolean; withSampling?: boolean; manifestGate?: Promise<unknown> } = {}) {
+async function installSurvey(page: Page, options: { failTiles?: boolean; withAssets?: boolean; withSampling?: boolean; manifestGate?: Promise<unknown>; surveyGroundElevation?: number } = {}) {
   const requests: string[] = [];
   let failed = options.failTiles ?? false;
   await page.route("https://api.mapbox.com/**", route => route.fulfill({ status: 401, body: "Imagery unavailable in survey test" }));
@@ -88,9 +88,17 @@ async function installSurvey(page: Page, options: { failTiles?: boolean; withAss
       return;
     }
     await options.manifestGate;
-    const extras = options.withSampling && path.includes("/full/") ? {
-      displaySampling: { voxelSizeMeters: 0.6, retainedPointCount: pointCount },
-    } : undefined;
+    const extras = {
+      displaySampling: options.withSampling && path.includes("/full/")
+        ? { voxelSizeMeters: 0.6, retainedPointCount: pointCount }
+        : undefined,
+      surveyGround: options.surveyGroundElevation === undefined ? undefined : {
+        bounds: [-105.252, 39.748, -105.248, 39.752],
+        columns: 5,
+        rows: 5,
+        elevationsMeters: Array<number>(25).fill(options.surveyGroundElevation),
+      },
+    };
     await route.fulfill({ json: { asset: { version: "1.0", tilesetVersion: "recipe12", extras }, geometricError: 0, root: {
       boundingVolume: { box: [...ecef(longitude, latitude, manifestCenterElevation), 100, 0, 0, 0, 100, 0, 0, 0, 100] }, geometricError: 0, refine: "REPLACE",
       content: { uri: "points.pnts" }, extras: { pointCount },
@@ -127,6 +135,48 @@ async function coloredPoints(page: Page, layer: "crowns" | "ground") {
     }
     return count;
   }, { base64: screenshot.toString("base64"), layer });
+}
+
+async function centeredScenePixels(page: Page) {
+  const viewport = (await page.getByTestId("twin-scene").boundingBox())!;
+  return page.screenshot({ animations: "disabled", clip: {
+    x: viewport.x + viewport.width / 2 - 80,
+    y: viewport.y + viewport.height / 2 - 80,
+    width: 160,
+    height: 160,
+  } });
+}
+
+async function changedScenePixels(page: Page, before: Buffer) {
+  const after = await centeredScenePixels(page);
+  return page.evaluate(async encoded => {
+    const images = await Promise.all(encoded.map(async data => {
+      const image = new Image();
+      image.src = `data:image/png;base64,${data}`;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const context = canvas.getContext("2d")!;
+      context.drawImage(image, 0, 0);
+      return context.getImageData(0, 0, canvas.width, canvas.height).data;
+    }));
+    const [a, b] = images;
+    let changed = 0;
+    for (let index = 0; index < a.length; index += 4) {
+      if ([0, 1, 2].some(channel => Math.abs(a[index + channel] - b[index + channel]) >= 20)) changed++;
+    }
+    return changed;
+  }, [before.toString("base64"), after.toString("base64")]);
+}
+
+async function centerAssetWithoutInspector(page: Page, id: string, title: string) {
+  await page.getByRole("button", { name: "Scene objects", exact: true }).click();
+  await page.getByRole("combobox", { name: "Search scene objects" }).fill(id);
+  await page.getByRole("option").filter({ hasText: title }).click();
+  const inspector = page.getByRole("complementary", { name: title, exact: true });
+  await inspector.getByRole("button", { name: "Close scene properties" }).click();
+  await expect(inspector).toBeHidden();
 }
 
 const groundControl = (page: Page) => page.getByRole("menuitemcheckbox", { name: "Include ground scan", exact: true });
@@ -190,6 +240,39 @@ test("the RGB scan stays visible against satellite and elevated reference terrai
   await groundControl(page).click();
   await page.keyboard.press("Escape");
   await expect.poll(() => coloredPoints(page, "ground")).toBeGreaterThan(100);
+});
+
+test("published survey ground drives terrain height below the modeled canopy", async ({ page }) => {
+  const groundElevation = 1735;
+  await installSurvey(page, { withAssets: true, surveyGroundElevation: groundElevation });
+  const aerial = await imageryTile(page, "#707070");
+  // Regional Terrarium elevation is 1775 m, above the imported crown.
+  const dem = await imageryTile(page, "rgb(134, 239, 0)");
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ contentType: "image/png", body: aerial }));
+  await page.route("https://s3.amazonaws.com/elevation-tiles-prod/**", route => route.fulfill({ contentType: "image/png", body: dem }));
+  await page.goto("/regions/golden-co/live");
+  await setImageryToken(page, "imagery-test");
+  await expect.poll(async () => (await cameraState(page)).target?.elevation).toBeCloseTo(manifestCenterElevation, 3);
+  const surface = page.getByRole("button", { name: "Map surface", exact: true });
+  const scene = page.getByTestId("twin-scene");
+  const phase = async (attribute: string) => JSON.parse(await scene.getAttribute(attribute) ?? "{}").phase;
+  await surface.click();
+  await page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true }).click();
+  await surface.click();
+  await page.getByRole("menuitemcheckbox", { name: "Terrain", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => phase("data-terrain-state")).toBe("ready");
+  await expect.poll(() => phase("data-imagery-state")).toBe("ready");
+  await expect.poll(async () => (await cameraState(page)).target?.elevation).toBeCloseTo(groundElevation, 3);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
+
+  await page.getByRole("button", { name: "Scene objects", exact: true }).click();
+  await page.getByRole("combobox", { name: "Search scene objects" }).fill("survey-tree-1");
+  await page.getByRole("option", { name: /Tree 1/ }).click();
+  const tree = page.getByRole("complementary", { name: "Tree 1", exact: true });
+  await expect(tree.getByText("Crown height", { exact: true })).toBeVisible();
+  await expect(tree.getByText("Modeled to ground", { exact: true })).toBeVisible();
+  await expect.poll(async () => (await cameraState(page)).target?.elevation).toBeCloseTo(groundElevation, 3);
 });
 
 test("the survey manifest does not override camera navigation already in progress", async ({ page }) => {
@@ -328,6 +411,111 @@ test("scene objects expose source metadata and preview positions can be restored
   await page.getByRole("button", { name: "Reset all positions", exact: true }).click();
   await page.getByRole("option", { name: /survey-pole-west/ }).click();
   await expect(pole.getByText("Imported position")).toBeVisible();
+});
+
+test("hover highlights a visible asset without selecting it and clears on leave or hide", async ({ page }) => {
+  await installSurvey(page, { withAssets: true });
+  await focusSurvey(page);
+  const canvas = page.getByTestId("twin-scene");
+  const layers = page.getByRole("button", { name: "Map layers", exact: true });
+  const poles = page.getByRole("menuitemcheckbox", { name: "Measured poles", exact: true });
+  const key = page.getByRole("complementary", { name: "Survey scene key", exact: true });
+  const title = "survey-pole-west";
+  const hoverName = key.getByText(title, { exact: true });
+  const inspector = page.getByRole("complementary", { name: title, exact: true });
+  await layers.click();
+  await page.getByRole("menuitemcheckbox", { name: "Conductor lines", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await centerAssetWithoutInspector(page, title, title);
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
+  const viewport = (await canvas.boundingBox())!;
+  const x = viewport.x + viewport.width / 2;
+  const y = viewport.y + viewport.height / 2;
+  const camera = await cameraState(page);
+
+  await layers.hover();
+  const withoutHover = await centeredScenePixels(page);
+  await page.mouse.move(x, y);
+  await expect(hoverName).toBeVisible();
+  await expect(canvas).toHaveCSS("cursor", "pointer");
+  await expect(inspector).toBeHidden();
+  await expect.poll(() => changedScenePixels(page, withoutHover)).toBeGreaterThan(15);
+  expect(await cameraState(page)).toEqual(camera);
+
+  await layers.hover();
+  await expect(hoverName).toBeHidden();
+  await expect(canvas).not.toHaveCSS("cursor", "pointer");
+  await expect.poll(() => changedScenePixels(page, withoutHover)).toBeLessThan(8);
+  await page.mouse.click(x, y);
+  await expect(inspector).toBeVisible();
+  await expect(hoverName).toBeHidden();
+  await inspector.getByRole("button", { name: "Move", exact: true }).click();
+  await page.mouse.move(x, y);
+  await expect(canvas).toHaveCSS("cursor", "grab");
+  await page.mouse.down();
+  await expect(canvas).toHaveCSS("cursor", "grabbing");
+  await expect(hoverName).toBeHidden();
+  await page.mouse.up();
+
+  await inspector.getByRole("button", { name: "Close scene properties" }).click();
+  await layers.click();
+  await poles.click();
+  await expect(poles).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await page.mouse.move(x, y);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(hoverName).toBeHidden();
+  await expect(canvas).not.toHaveCSS("cursor", "pointer");
+  await expect(inspector).toBeHidden();
+});
+
+test("tree bounds render only when opted in and when segmented trees are visible", async ({ page }) => {
+  await installSurvey(page, { withAssets: true });
+  await focusSurvey(page);
+  await centerAssetWithoutInspector(page, "survey-tree-1", "Tree 1");
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
+  const layers = page.getByRole("button", { name: "Map layers", exact: true });
+  const trees = page.getByRole("menuitemcheckbox", { name: "Segmented trees", exact: true });
+  const bounds = page.getByRole("menuitemcheckbox", { name: "Tree bounding boxes", exact: true });
+  const camera = await cameraState(page);
+  await layers.click();
+  await expect(trees).toBeChecked();
+  await expect(bounds).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  const canopy = await centeredScenePixels(page);
+
+  await layers.click();
+  await bounds.click();
+  await expect(bounds).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => changedScenePixels(page, canopy)).toBeGreaterThan(40);
+  const canopyWithBounds = await centeredScenePixels(page);
+
+  await layers.click();
+  await trees.click();
+  await expect(trees).not.toBeChecked();
+  await expect(bounds).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => changedScenePixels(page, canopyWithBounds)).toBeGreaterThan(40);
+  const treesHidden = await centeredScenePixels(page);
+
+  await layers.click();
+  await trees.click();
+  await expect(bounds).toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => changedScenePixels(page, canopyWithBounds)).toBeLessThan(8);
+
+  await layers.click();
+  await bounds.click();
+  await expect(bounds).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => changedScenePixels(page, canopy)).toBeLessThan(8);
+
+  await layers.click();
+  await trees.click();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => changedScenePixels(page, treesHidden)).toBeLessThan(8);
+  expect(await cameraState(page)).toEqual(camera);
 });
 
 test("failed point requests stop until explicit survey retry and then recover", async ({ page }) => {

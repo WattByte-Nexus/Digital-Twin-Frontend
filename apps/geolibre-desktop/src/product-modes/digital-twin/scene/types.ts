@@ -29,6 +29,7 @@ export interface TwinSceneProps {
   selectedObject?: TwinSceneSelection | null;
   moveSelectedObject?: boolean;
   onObjectSelect?(selection: TwinSceneSelection | null): void;
+  onAssetHover?(id: import("./object-position").TwinSceneObjectId | null): void;
   onObjectMove?(id: import("./object-position").TwinSceneObjectId, offset: import("./object-position").TwinSceneOffset): void;
   onObjectMoveCancel?(): void;
   surveyVisibility?: import("@geolibre/ui").DigitalTwinSurveyVisibility;

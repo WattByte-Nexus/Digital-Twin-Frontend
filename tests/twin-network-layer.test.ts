@@ -128,7 +128,7 @@ test("picking selects a specific conductor and position edits move and restore i
     assert.equal(moved.position.y, 8);
     f.layer.setOffsets(EMPTY_SCENE_OFFSETS);
     assert.equal(moved.position.y, 6);
-    f.layer.setVisibility({ trees: true, poles: true, lines: false });
+    f.layer.setVisibility({ trees: true, treeBounds: false, poles: true, lines: false });
     assert.equal(pick(0, 8), undefined);
   } finally { f.dispose(); }
 });
@@ -155,7 +155,10 @@ test("unchanged polls reuse resources; origin rebase preserves geography; replac
       assert.equal(f.scene.geometries.length, activeGeometries);
       f.layer.setAssets([]);
       assert.deepEqual(f.scene.meshes.map(mesh => mesh.name).sort(),
-        ["network-pole-head-template", "network-pole-template", "network-tree-envelope-template"]);
+        [
+          "network-pole-head-template", "network-pole-template", "network-tree-bounds-template",
+          "network-tree-envelope-template", "network-tree-trunk-template",
+        ]);
       f.layer.setAssets(f.assets);
     }
     f.layer.dispose();
@@ -212,7 +215,7 @@ test("segmented trees use only measured WGS84/elevation envelopes and shared geo
     assertBounds();
     f.layer.setAssets(structuredClone(assets));
     assert.equal(f.scene.getMeshByName("network-tree:measured-tree"), mesh);
-    f.layer.setVisibility({ trees: false, poles: true, lines: false });
+    f.layer.setVisibility({ trees: false, treeBounds: false, poles: true, lines: false });
     assert.equal(mesh.isEnabled(), false);
     assert.equal(f.scene.getMeshByName("network-pole:survey-pole-west")!.isEnabled(), true);
     assert.equal(f.scene.getMeshByName("network-conductors")!.isEnabled(), false);
@@ -220,10 +223,83 @@ test("segmented trees use only measured WGS84/elevation envelopes and shared geo
     f.layer.update();
     assertBounds();
     assert.equal(f.scene.getMeshByName("network-tree:measured-tree")!.isEnabled(), false);
-    f.layer.setVisibility({ trees: true, poles: false, lines: true });
+    f.layer.setVisibility({ trees: true, treeBounds: false, poles: false, lines: true });
     assert.equal(f.scene.getMeshByName("network-tree:measured-tree")!.isEnabled(), true);
     assert.equal(f.scene.getMeshByName("network-pole:survey-pole-west")!.isEnabled(), false);
     assert.equal(f.scene.getMeshByName("network-conductors")!.isEnabled(), true);
+    f.layer.dispose();
+    assert.equal(f.scene.meshes.length, f.baseline.meshes);
+    assert.equal(f.scene.materials.length, f.baseline.materials);
+    assert.equal(f.scene.geometries.length, f.baseline.geometries);
+  } finally { f.dispose(); }
+});
+
+test("tree bounds follow the measured crown and trunks follow sampled ground", async () => {
+  const f = await fixture();
+  try {
+    const tree = {
+      kind: "tree", assetId: "modeled-tree", regionId: "golden-co",
+      location: { lon: -105.25, lat: 39.75 }, heightM: 15, canopyRadiusM: 2, species: null,
+      sourceRef: "native-survey", segmentation: { bounds: [-105.2501, 39.7499, 1703, -105.2499, 39.7501, 1718], pointCount: 82 },
+    } as const;
+    let elevation = 1696;
+    const sampleGround = (longitude: number) => elevation + (longitude - tree.location.lon) * 10_000;
+    const surface = { revision: 0, sample: sampleGround };
+    f.layer.setSurfaceHeight(surface);
+    f.layer.setAssets([...f.assets, { ...tree, segmentation: { ...tree.segmentation, bounds: [...tree.segmentation.bounds] } }]);
+
+    const meshByRole = (role = "") => f.scene.getMeshByName(`network-tree${role}:modeled-tree`)!;
+    const crown = meshByRole();
+    const bounds = meshByRole("-bounds");
+    const trunk = meshByRole("-trunk");
+    const coordinate = (mesh: typeof crown, x: number, y: number, z: number) =>
+      f.navigation.getFrame().toCoordinate(Vector3.TransformCoordinates(new Vector3(x, y, z), mesh.computeWorldMatrix(true)));
+    const assertRooted = () => {
+      const ground = coordinate(meshByRole("-trunk"), 0, -0.5, 0);
+      const crownCenter = coordinate(meshByRole(), 0, 0, 0);
+      assert.ok(Math.abs(ground.longitude - crownCenter.longitude) < 1e-10);
+      assert.ok(Math.abs(ground.latitude - crownCenter.latitude) < 1e-10);
+      assert.ok(Math.abs(ground.elevation! - sampleGround(ground.longitude)) < 1e-5);
+    };
+
+    assert.equal(crown.isEnabled(), true);
+    assert.equal(bounds.isEnabled(), false);
+    assert.equal(bounds.isPickable, false);
+    assert.equal(bounds.getTotalIndices(), 24);
+    assert.equal(trunk.isEnabled(), true);
+    assertRooted();
+    assert.equal(coordinate(crown, 0, -0.5, 0).elevation, 1703);
+    f.layer.setVisibility({ trees: true, treeBounds: true, poles: true, lines: true });
+    assert.equal(bounds.isEnabled(), true);
+    assert.deepEqual(coordinate(bounds, -0.5, -0.5, -0.5), coordinate(crown, -0.5, -0.5, -0.5));
+    assert.deepEqual(coordinate(bounds, 0.5, 0.5, 0.5), coordinate(crown, 0.5, 0.5, 0.5));
+
+    const treeId = assetSceneId(tree.assetId);
+    const shifted = setSceneOffset(EMPTY_SCENE_OFFSETS, treeId, { east: 5, north: 3, up: 4 });
+    f.layer.setOffsets(shifted);
+    assert.equal(coordinate(bounds, 0, -0.5, 0).elevation, 1707);
+    assertRooted();
+    f.layer.setOffsets(EMPTY_SCENE_OFFSETS);
+    assert.equal(coordinate(bounds, 0, -0.5, 0).elevation, 1703);
+    assertRooted();
+
+    elevation = 1720;
+    f.layer.update();
+    assert.equal(trunk.isEnabled(), true, "unmodified terrain revision keeps the last sample");
+    surface.revision++;
+    f.layer.update();
+    assert.equal(trunk.isEnabled(), false, "higher terrain cannot produce an inverted model");
+    assert.equal(bounds.isEnabled(), true);
+
+    elevation = 1694;
+    surface.revision++;
+    f.navigation.controller.focusLocation({ longitude: -105.24, latitude: 39.76, elevation: 1690 });
+    f.layer.update();
+    assertRooted();
+    assert.equal(meshByRole("-trunk").isEnabled(), true);
+    assert.equal(meshByRole("-bounds").isEnabled(), true);
+    f.layer.setVisibility({ trees: false, treeBounds: true, poles: true, lines: true });
+    for (const role of ["", "-bounds", "-trunk"]) assert.equal(meshByRole(role).isEnabled(), false);
     f.layer.dispose();
     assert.equal(f.scene.meshes.length, f.baseline.meshes);
     assert.equal(f.scene.materials.length, f.baseline.materials);

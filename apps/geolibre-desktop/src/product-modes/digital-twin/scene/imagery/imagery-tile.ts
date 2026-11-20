@@ -21,7 +21,7 @@ export function createImageryTileResource(
   const mesh = new Mesh(`satellite-${tile.key}`, scene);
   const material = new StandardMaterial(`satellite-${tile.key}`, scene);
   try {
-    createImageryTileVertexData(tile, navigation.getFrame(), terrain?.sample, !overlay).applyToMesh(mesh, true);
+    createImageryTileVertexData(tile, navigation.getFrame(), terrain?.sample, !overlay, terrain?.meshRefinement).applyToMesh(mesh, true);
     mesh.isPickable = false;
     mesh.setEnabled(false);
     material.disableLighting = true;
@@ -51,7 +51,7 @@ export function createImageryTileResource(
     if (frame === geometryFrame && checkedRevision === terrain?.revision) return;
     const revision = terrain?.revisionFor(tile);
     if (frame !== geometryFrame || revision !== geometryRevision) {
-      createImageryTileVertexData(tile, frame, terrain?.sample, !overlay).applyToMesh(mesh, true);
+      createImageryTileVertexData(tile, frame, terrain?.sample, !overlay, terrain?.meshRefinement).applyToMesh(mesh, true);
       geometryFrame = frame;
       geometryRevision = revision;
     }

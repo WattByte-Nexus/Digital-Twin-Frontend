@@ -407,11 +407,22 @@ test("regional poles and lines render, refresh, survive errors and clear on empt
   await setImageryToken(page, "imagery-test");
   const canvas = page.getByTestId("twin-scene");
   const state = () => canvas.evaluate(element => JSON.parse(element.dataset.networkState!));
+  const cameraState = () => canvas.evaluate(element => JSON.parse(element.dataset.cameraState!));
+  const { west, east, south, north } = fixtures.region.bounds;
+  const regionCenter = { longitude: (west + east) / 2, latitude: (south + north) / 2 };
   await expect.poll(state).toEqual(expect.objectContaining({ phase: "ready", poles: 2, lines: 2 }));
+  await expect.poll(async () => (await cameraState()).target).toMatchObject(regionCenter);
   await canvas.focus();
-  while (JSON.parse(await canvas.getAttribute("data-camera-state") ?? "{}").radius > 130) await page.keyboard.press("+");
+  let radius = (await cameraState()).radius;
+  while (radius > 130) {
+    await page.keyboard.press("+");
+    await expect.poll(async () => (await cameraState()).radius).toBeLessThan(radius);
+    radius = (await cameraState()).radius;
+  }
+  expect(radius).toBeGreaterThanOrEqual(100);
   await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-terrain-state") ?? "{}").phase).toBe("ready");
   await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+  await expect.poll(async () => (await cameraState()).target).toMatchObject({ ...regionCenter, elevation: 1700 });
   const camera = await canvas.getAttribute("data-camera-state");
   const withAssets = await canvas.screenshot();
   await page.screenshot({ path: "/tmp/babylon-network-assets.png", animations: "disabled" });
@@ -427,27 +438,28 @@ test("regional poles and lines render, refresh, survive errors and clear on empt
   response = "empty";
   await refresh();
   await expect.poll(state).toEqual(expect.objectContaining({ phase: "ready", poles: 0, lines: 0 }));
-  const withoutAssets = await canvas.screenshot();
-  const changedPixels = await page.evaluate(async encoded => {
-    const images = await Promise.all(encoded.map(async data => {
-      const image = new Image();
-      image.src = `data:image/png;base64,${data}`;
-      await image.decode();
-      const buffer = document.createElement("canvas");
-      buffer.width = image.width; buffer.height = image.height;
-      const context = buffer.getContext("2d")!;
-      context.drawImage(image, 0, 0);
-      return context.getImageData(0, 0, image.width, image.height);
-    }));
-    const [a, b] = images;
-    let changed = 0;
-    for (let y = 100; y < a.height - 100; y++) for (let x = 100; x < a.width - 100; x++) {
-      const i = (y * a.width + x) * 4;
-      if ([0, 1, 2].some(channel => Math.abs(a.data[i + channel] - b.data[i + channel]) > 40)) changed++;
-    }
-    return changed;
-  }, [withAssets.toString("base64"), withoutAssets.toString("base64")]);
-  expect(changedPixels, "API assets must draw real geometry, not only report counters").toBeGreaterThan(100);
+  await expect.poll(async () => {
+    const withoutAssets = await canvas.screenshot();
+    return page.evaluate(async encoded => {
+      const images = await Promise.all(encoded.map(async data => {
+        const image = new Image();
+        image.src = `data:image/png;base64,${data}`;
+        await image.decode();
+        const buffer = document.createElement("canvas");
+        buffer.width = image.width; buffer.height = image.height;
+        const context = buffer.getContext("2d")!;
+        context.drawImage(image, 0, 0);
+        return context.getImageData(0, 0, image.width, image.height);
+      }));
+      const [a, b] = images;
+      let changed = 0;
+      for (let y = 100; y < a.height - 100; y++) for (let x = 100; x < a.width - 100; x++) {
+        const i = (y * a.width + x) * 4;
+        if ([0, 1, 2].some(channel => Math.abs(a.data[i + channel] - b.data[i + channel]) > 40)) changed++;
+      }
+      return changed;
+    }, [withAssets.toString("base64"), withoutAssets.toString("base64")]);
+  }, { message: "API assets must draw real geometry, not only report counters" }).toBeGreaterThan(100);
   response = "assets";
   await refresh();
   await expect.poll(state).toEqual(expect.objectContaining({ phase: "ready", poles: 2, lines: 2 }));

@@ -2,6 +2,7 @@ import {
   Button,
   DigitalTwinReferenceControls,
   DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS,
+  DEFAULT_DIGITAL_TWIN_SURVEY_VISIBILITY,
   Dialog,
   DialogContent,
   DialogHeader,
@@ -352,7 +353,8 @@ export function DigitalTwinMapWorkspace({
   const [basemap, setBasemap] = useState<TwinBasemap>("satellite");
   const [imagerySource, setImagerySource] = useState(() => resolveTwinImagerySource("satellite"));
   const [referenceSource, setReferenceSource] = useState(() => resolveTwinReferenceSource());
-  const [surveyVisibility, setSurveyVisibility] = useState({ pointCloud: true, trees: true, poles: true, lines: true });
+  const [surveyVisibility, setSurveyVisibility] = useState(DEFAULT_DIGITAL_TWIN_SURVEY_VISIBILITY);
+  const [hoveredAssetId, setHoveredAssetId] = useState<TwinSceneObjectId | null>(null);
   const [groundScanByRegion, setGroundScanByRegion] = useState<Record<string, boolean>>({ "golden-co": false });
   const [surveyCenter, setSurveyCenter] = useState<TwinCoordinate>();
   const [scanSampling, setScanSampling] = useState<{ version: string; statistics: PointCloudDisplaySampling }>();
@@ -481,6 +483,7 @@ export function DigitalTwinMapWorkspace({
     ? survey.dataset
     : selection && networkAssets.find(asset => assetSceneId(asset.assetId) === selection.id);
   const selectedOffset = selection ? preview.offsets.get(selection.id) ?? IMPORTED_POSITION : IMPORTED_POSITION;
+  const hoveredAsset = hoveredAssetId ? networkAssets.find(asset => assetSceneId(asset.assetId) === hoveredAssetId) : undefined;
 
   function selectSceneObject(next: TwinSceneSelection | null) {
     setPreview(current => ({
@@ -862,6 +865,7 @@ export function DigitalTwinMapWorkspace({
         selectedObject={selectedObject ? selection : null}
         moveSelectedObject={interactionEnabled && preview.moving}
         onObjectSelect={interactionEnabled ? selectSceneObject : undefined}
+        onAssetHover={interactionEnabled ? setHoveredAssetId : undefined}
         onObjectMove={interactionEnabled ? moveSceneObject : undefined}
         onObjectMoveCancel={interactionEnabled ? () => setSceneMoveMode(false) : undefined}
         surveyVisibility={surveyVisibility}
@@ -893,7 +897,7 @@ export function DigitalTwinMapWorkspace({
       />
       <div className="pointer-events-none absolute inset-x-4 bottom-2 z-10 flex flex-wrap items-end gap-2">
         {interactionEnabled && (survey.loading || survey.dataset || networkAssets.length > 0) ? (
-          <TwinSceneKey visibility={surveyVisibility} scanStatus={scanStatus} loading={scanLoading} />
+          <TwinSceneKey visibility={surveyVisibility} scanStatus={scanStatus} loading={scanLoading} hoveredAsset={hoveredAsset} />
         ) : null}
         {imagerySource && basemap !== "none" ? (
           <div className="pointer-events-auto ms-auto"><TwinImageryAttribution source={imagerySource} terrainEnabled={terrainEnabled} /></div>

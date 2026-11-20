@@ -41,11 +41,12 @@ const SCENE_KEY = [
 ] as const;
 
 export function TwinSceneKey({
-  visibility, scanStatus, loading,
+  visibility, scanStatus, loading, hoveredAsset,
 }: {
   visibility: DigitalTwinSurveyVisibility;
   scanStatus: string;
   loading: boolean;
+  hoveredAsset?: TwinNetworkAsset;
 }) {
   return (
     <aside aria-label="Survey scene key" className="pointer-events-auto">
@@ -54,7 +55,7 @@ export function TwinSceneKey({
           {loading
             ? <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 text-primary motion-safe:animate-spin" />
             : <ScanLine aria-hidden="true" className="size-3.5 shrink-0 text-primary" />}
-          {scanStatus}
+          {hoveredAsset ? objectTitle(hoveredAsset) : scanStatus}
         </div>
         <ul className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground" role="list">
           {SCENE_KEY.map(({ layer, name, shape }) => (
@@ -182,7 +183,8 @@ function SceneObjectMetadata({ object, sampling }: { object: SceneObject; sampli
           {object.kind === "tree" ? (
             <>
               {object.species ? <PropertyRow label="Species" value={object.species} /> : null}
-              <PropertyRow label="Measured height" value={meters(object.segmentation.bounds[5] - object.segmentation.bounds[2])} />
+              <PropertyRow label="Crown height" value={meters(object.segmentation.bounds[5] - object.segmentation.bounds[2])} />
+              <PropertyRow label="Trunk" value="Modeled to ground" />
               <PropertyRow label="Segment points" value={object.segmentation.pointCount.toLocaleString()} />
               <PropertyRow label="Imported location" value={location(object.location.lon, object.location.lat)} />
             </>

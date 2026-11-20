@@ -6,6 +6,7 @@ import type { Plane } from "@babylonjs/core/Maths/math.plane";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { VertexData } from "@babylonjs/core/Meshes/mesh.vertexData";
 import type { TwinLocalFrame } from "../camera";
+import type { TerrainSurface } from "../terrain/terrain";
 import type { ImagerySource, ImageryTile } from "./types";
 
 export const MERCATOR_LATITUDE_LIMIT = 85.0511287798066;
@@ -158,29 +159,76 @@ export function selectImageryTiles(camera: ArcRotateCamera, frame: TwinLocalFram
   });
 }
 
-/** Raster rows are sampled uniformly in Mercator space, not latitude. North is
- * v=1, matching Babylon textures with invertY=true and its ground-mesh winding.
+const MAX_REFINED_SURFACE_VERTICES = 32_768;
+
+/** Add survey nodes and their midpoints where a tile crosses the patch. The
+ * regular Mercator coordinates remain present for terrain joins and UVs.
  */
-export function createImageryTileVertexData(tile: ImageryTile, frame: TwinLocalFrame, elevation?: (longitude: number, latitude: number) => number | undefined, skirts = true): VertexData {
+function tileMeshSamples(
+  tile: ImageryTile,
+  [west, south, east, north]: readonly [number, number, number, number],
+  subdivisions: number,
+  refinement: TerrainSurface["meshRefinement"],
+) {
+  const regular = Array.from({ length: subdivisions + 1 }, (_, i) => i / subdivisions);
+  if (!refinement || tile.z < 14) return { columns: regular, rows: regular };
+  const [surveyWest, surveySouth, surveyEast, surveyNorth] = refinement.coverageBounds;
+  const left = Math.max(west, surveyWest), right = Math.min(east, surveyEast);
+  const bottom = Math.max(south, surveySouth), top = Math.min(north, surveyNorth);
+  if (left > right || bottom > top) return { columns: regular, rows: regular };
+  let longitudeStep = refinement.longitudeStep / 2;
+  let latitudeStep = refinement.latitudeStep / 2;
+  if (!(longitudeStep > 0 && latitudeStep > 0)) return { columns: regular, rows: regular };
+  while ((regular.length + Math.ceil((right - left) / longitudeStep) + 1)
+    * (regular.length + Math.ceil((top - bottom) / latitudeStep) + 1) > MAX_REFINED_SURFACE_VERTICES) {
+    longitudeStep *= 2;
+    latitudeStep *= 2;
+  }
+  function addAligned(minimum: number, maximum: number, origin: number, step: number, project: (coordinate: number) => number) {
+    const result = regular.slice();
+    const first = Math.ceil((minimum - origin) / step);
+    const last = Math.floor((maximum - origin) / step);
+    for (let index = first; index <= last; index++) {
+      const fraction = project(origin + index * step);
+      if (fraction > 1e-10 && fraction < 1 - 1e-10) result.push(fraction);
+    }
+    result.sort((a, b) => a - b);
+    return result.filter((fraction, i) => i === 0 || fraction - result[i - 1] > 1e-10);
+  }
+  return {
+    columns: addAligned(left, right, refinement.bounds[0], longitudeStep, longitude => (longitude - west) / (east - west)),
+    rows: addAligned(bottom, top, refinement.bounds[1], latitudeStep, latitude => pointToTileFraction(0, latitude, tile.z)[1] - tile.y),
+  };
+}
+
+/** Raster UVs use Mercator coordinates. North is v=1, matching Babylon
+ * textures with invertY=true and its ground-mesh winding.
+ */
+export function createImageryTileVertexData(
+  tile: ImageryTile,
+  frame: TwinLocalFrame,
+  elevation?: (longitude: number, latitude: number) => number | undefined,
+  skirts = true,
+  refinement?: TerrainSurface["meshRefinement"],
+): VertexData {
   const { x, y, z } = tile;
   const count = 2 ** z;
   if (![x, y, z].every(Number.isInteger) || z < 0 || z > 24 || x < 0 || y < 0 || x >= count || y >= count) {
     throw new Error("Imagery requires a valid XYZ tile.");
   }
-  const [west, , east] = tileToBBOX([x, y, z]);
+  const [west, south, east, north] = tileToBBOX([x, y, z]);
   // More subdivision at continental scales keeps the regional projection curved.
   // Same zoom neighbors have identical edge samples, including the date line.
   const subdivisions = Math.max(elevation ? 32 : 4, Math.min(64, 2 ** Math.max(0, 7 - z)));
+  const { columns, rows } = tileMeshSamples(tile, [west, south, east, north], subdivisions, elevation ? refinement : undefined);
   const positions: number[] = [];
   const normals: number[] = [];
   const uvs: number[] = [];
   const indices: number[] = [];
   const spherePositions: Vector3[] = [];
-  for (let row = 0; row <= subdivisions; row++) {
-    const v = row / subdivisions;
+  for (const v of rows) {
     const latitude = Math.atan(Math.sinh(Math.PI * (1 - 2 * (y + v) / count))) * 180 / Math.PI;
-    for (let column = 0; column <= subdivisions; column++) {
-      const u = column / subdivisions;
+    for (const u of columns) {
       const longitude = west + (east - west) * u;
       const height = elevation?.(longitude, latitude) ?? frame.origin.elevation ?? 0;
       const point = frame.toWorld({ longitude, latitude, elevation: height });
@@ -204,8 +252,10 @@ export function createImageryTileVertexData(tile: ImageryTile, frame: TwinLocalF
   function triangle(a: number, b: number, c: number) {
     if (continuousEdge(a, b) && continuousEdge(b, c) && continuousEdge(c, a)) indices.push(a, b, c);
   }
-  const stride = subdivisions + 1;
-  for (let row = 0; row < subdivisions; row++) for (let column = 0; column < subdivisions; column++) {
+  const stride = columns.length;
+  const lastColumn = stride - 1;
+  const lastRow = rows.length - 1;
+  for (let row = 0; row < lastRow; row++) for (let column = 0; column < lastColumn; column++) {
     const a = row * stride + column;
     triangle(a + stride + 1, a + 1, a);
     triangle(a + stride, a + stride + 1, a);
@@ -213,10 +263,10 @@ export function createImageryTileVertexData(tile: ImageryTile, frame: TwinLocalF
   if (elevation && skirts) {
     // Vertical skirts seal T-junctions between different levels of terrain detail.
     const boundary: number[] = [];
-    for (let column = 0; column < subdivisions; column++) boundary.push(column);
-    for (let row = 0; row < subdivisions; row++) boundary.push(row * stride + subdivisions);
-    for (let column = subdivisions; column > 0; column--) boundary.push(subdivisions * stride + column);
-    for (let row = subdivisions; row > 0; row--) boundary.push(row * stride);
+    for (let column = 0; column < lastColumn; column++) boundary.push(column);
+    for (let row = 0; row < lastRow; row++) boundary.push(row * stride + lastColumn);
+    for (let column = lastColumn; column > 0; column--) boundary.push(lastRow * stride + column);
+    for (let row = lastRow; row > 0; row--) boundary.push(row * stride);
     const skirtDepth = Math.max(10, EARTH_CIRCUMFERENCE / count / subdivisions * 0.1);
     const start = positions.length / 3;
     for (const index of boundary) {

@@ -242,6 +242,7 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
   updateProjection();
   return { camera, controller, handleKey, stopMotion, getFrame: () => frame,
     setSurfaceHeight(sampler: typeof surfaceHeight) {
+      if (surfaceHeight === sampler) return;
       surfaceHeight = sampler;
       if (!sampler) camera.target.y = 0;
       updateProjection();

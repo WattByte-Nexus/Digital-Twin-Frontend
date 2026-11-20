@@ -14,6 +14,7 @@ import { coveringTiles, selectPointTiles } from "./selection";
 import { IMPORTED_POSITION, type TwinSceneOffset } from "../object-position";
 import { createPointSurface, surveyPointDiameter } from "./point-surface";
 import { SURVEY_RENDERING_GROUP } from "../rendering-groups";
+import { parseSurveyGround, type SurveyGround } from "../terrain/survey-ground";
 
 export interface PointCloudStatus {
   phase: "disabled" | "loading" | "ready" | "error";
@@ -26,7 +27,7 @@ const MAX_POINTS = 2_000_000, MAX_BYTES = 256 * 1024 ** 2, MAX_TILES = 128, MAX_
 interface Resident { mesh: Mesh; source: number; origin: Vector3; positions: Float32Array; points: number; bytes: number; used: number }
 
 /** Native Babylon point rendering with a camera frontier and atomic parent replacement. */
-export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeof createTwinCamera>, dataset: DigitalTwinReadyPointCloudDataset, onStatus: (status: PointCloudStatus) => void, processor: PointProcessor = createPointProcessor()) {
+export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeof createTwinCamera>, dataset: DigitalTwinReadyPointCloudDataset, onStatus: (status: PointCloudStatus) => void, processor: PointProcessor = createPointProcessor(), onGround?: (grid: SurveyGround) => void) {
   const material = createPointSurface(scene);
   let active = true, visible = true, disposed = false, dirty = true;
   let root: PointTile | undefined;
@@ -86,6 +87,8 @@ export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeo
       const parsed = parsePointHierarchy(document, response.url || dataset.tilesetUrl);
       if (disposed || controller.signal.aborted || manifest !== controller) return;
       root = parsed;
+      const ground = parseSurveyGround(document.asset?.extras?.surveyGround);
+      if (ground) onGround?.(ground);
       displaySampling = pointCloudDisplaySampling(document);
       manifestFailed = false;
       dirty = true;

@@ -15,9 +15,21 @@ import type { Ray } from "@babylonjs/core/Culling/ray";
 import type { createTwinCamera } from "../camera";
 import { assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, type TwinSceneOffset, type TwinSceneObjectId } from "../object-position";
 import { SURVEY_RENDERING_GROUP } from "../rendering-groups";
+import type { TerrainSurface } from "../terrain/terrain";
 import { conductorPaths, EMPTY_NETWORK_ASSETS, networkAssetGeometryKey, networkPoint, treeEnvelope, type TwinNetworkAsset } from "./network-geometry";
 
-export interface TwinAssetVisibility { trees: boolean; poles: boolean; lines: boolean }
+export interface TwinAssetVisibility { trees: boolean; treeBounds: boolean; poles: boolean; lines: boolean }
+type TreeSurface = Pick<TerrainSurface, "sample" | "revision">;
+
+function unitBoxEdges() {
+  const southwestBottom = new Vector3(-0.5, -0.5, -0.5);
+  const southeastBottom = new Vector3(0.5, -0.5, -0.5);
+  const northeastBottom = new Vector3(0.5, -0.5, 0.5);
+  const northwestBottom = new Vector3(-0.5, -0.5, 0.5);
+  const bottom = [southwestBottom, southeastBottom, northeastBottom, northwestBottom];
+  const top = bottom.map(point => new Vector3(point.x, 0.5, point.z));
+  return [[...bottom, bottom[0]], [...top, top[0]], ...bottom.map((point, index) => [point, top[index]])];
+}
 
 /** Shared measured pole/tree geometry and a conductor batch; rebuild only on catalog/rebase. */
 export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof createTwinCamera>) {
@@ -41,8 +53,24 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
   treeMaterial.disableLighting = true;
   treeMaterial.alpha = 0.38;
   treeTemplate.material = treeMaterial;
-  let trees: InstancedMesh[] = [];
-  let visibility: TwinAssetVisibility = { trees: true, poles: true, lines: true };
+  const boundsTemplate = CreateLineSystem("network-tree-bounds-template", { lines: unitBoxEdges(), useVertexAlpha: false }, scene);
+  boundsTemplate.isVisible = false;
+  boundsTemplate.isPickable = false;
+  boundsTemplate.renderingGroupId = SURVEY_RENDERING_GROUP;
+  const trunkTemplate = CreateCylinder("network-tree-trunk-template", {
+    height: 1, diameterBottom: 2, diameterTop: 1.2, tessellation: 8,
+  }, scene);
+  trunkTemplate.isVisible = false;
+  trunkTemplate.isPickable = false;
+  trunkTemplate.renderingGroupId = SURVEY_RENDERING_GROUP;
+  const trunkMaterial = new StandardMaterial("network-tree-trunks-material", scene);
+  trunkMaterial.disableLighting = true;
+  trunkTemplate.material = trunkMaterial;
+  const trees: {
+    id: TwinSceneObjectId; crown: InstancedMesh; bounds: InstancedMesh; trunk: InstancedMesh; grounded: boolean;
+  }[] = [];
+  const groundControls: Vector3[] = [];
+  let visibility: TwinAssetVisibility = { trees: true, treeBounds: false, poles: true, lines: true };
   let assets: readonly TwinNetworkAsset[] = EMPTY_NETWORK_ASSETS;
   let geometryKey = "";
   let frame = navigation.getFrame();
@@ -55,7 +83,9 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
   let lineColor: Color3 | undefined;
   let disposed = false;
   let offsets = EMPTY_SCENE_OFFSETS;
-  const instances = new Map<InstancedMesh, { id: TwinSceneObjectId; origin: Vector3; kind: "tree" | "power_pole" }>();
+  let surface: TreeSurface | undefined;
+  let surfaceRevision: number | undefined;
+  const instances = new Map<InstancedMesh, { id: TwinSceneObjectId; origin?: Vector3; kind: "tree" | "power_pole" }>();
   const assetKinds = new Map<TwinSceneObjectId, TwinNetworkAsset["kind"]>();
   const conductors: { id: TwinSceneObjectId; points: Vector3[][]; placed: Vector3[][] }[] = [];
   const segmentOwners: TwinSceneObjectId[] = [];
@@ -73,9 +103,47 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
     for (const marker of poleMarkers) marker.scaling.setAll(size);
   }
 
+  function groundAt(position: Vector3) {
+    if (surface) {
+      const coordinate = frame.toCoordinate(position);
+      const elevation = surface.sample(coordinate.longitude, coordinate.latitude);
+      if (elevation !== undefined && Number.isFinite(elevation)) return elevation - (frame.origin.elevation ?? 0);
+    }
+    // Use nearby surveyed pole bases when the displayed surface has no sample.
+    let distanceSquared = 100 ** 2;
+    let ground: number | undefined;
+    for (const base of groundControls) {
+      const nextDistance = (base.x - position.x) ** 2 + (base.z - position.z) ** 2;
+      if (nextDistance >= distanceSquared) continue;
+      distanceSquared = nextDistance;
+      ground = base.y;
+    }
+    return ground;
+  }
+
+  function placeTrunks(next: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>, force = false) {
+    const revision = surface?.revision;
+    const groundChanged = force || revision !== surfaceRevision;
+    if (!groundChanged && next === offsets) return;
+    surfaceRevision = revision;
+    for (const tree of trees) {
+      if (!groundChanged && offsets.get(tree.id) === next.get(tree.id)) continue;
+      const { crown, trunk } = tree;
+      // Overlap the lower crown slightly so the tapered shaft meets the canopy mesh.
+      const attachment = crown.position.y - crown.scaling.y * 0.35;
+      const ground = groundAt(crown.position);
+      tree.grounded = ground !== undefined && ground < attachment;
+      if (ground !== undefined && tree.grounded) {
+        trunk.position.set(crown.position.x, (attachment + ground) / 2, crown.position.z);
+        trunk.scaling.y = attachment - ground;
+      }
+      trunk.setEnabled(visibility.trees && tree.grounded);
+    }
+  }
+
   function place(next: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>, force = false) {
     for (const [mesh, { id, origin }] of instances) {
-      if (!force && offsets.get(id) === next.get(id)) continue;
+      if (!origin || (!force && offsets.get(id) === next.get(id))) continue;
       const { east, up, north } = next.get(id) ?? IMPORTED_POSITION;
       mesh.position.set(origin.x + east, origin.y + up, origin.z + north);
     }
@@ -101,12 +169,17 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
         visibleLines.offsets = shifts;
       }
     }
+    placeTrunks(next, force);
     offsets = next;
   }
 
   function clear() {
-    for (const tree of trees) tree.dispose();
-    trees = [];
+    for (const { crown, trunk } of trees) {
+      crown.dispose();
+      trunk.dispose();
+    }
+    trees.length = 0;
+    groundControls.length = 0;
     for (const pole of poles) pole.dispose();
     poles = [];
     for (const marker of poleMarkers) marker.dispose();
@@ -125,6 +198,7 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
   function update() {
     if (disposed) return;
     if (!dirty && frame === navigation.getFrame()) {
+      placeTrunks(offsets);
       sizePoleMarkers();
       return;
     }
@@ -151,10 +225,21 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
         instances.set(tree, { id, origin: envelope.center, kind: asset.kind });
         tree.scaling.set(Math.abs(envelope.size.x), Math.abs(envelope.size.y), Math.abs(envelope.size.z));
         tree.setEnabled(visibility.trees);
-        trees.push(tree);
+        const bounds = boundsTemplate.createInstance(`network-tree-bounds:${asset.assetId}`);
+        bounds.parent = tree;
+        bounds.isPickable = false;
+        bounds.setEnabled(visibility.treeBounds);
+        const trunk = trunkTemplate.createInstance(`network-tree-trunk:${asset.assetId}`);
+        const radius = Math.max(0.08, Math.min(0.35, Math.min(tree.scaling.x, tree.scaling.z) * 0.045));
+        trunk.scaling.set(radius, 1, radius);
+        trunk.isPickable = true;
+        trunk.metadata = tree.metadata;
+        instances.set(trunk, { id, kind: asset.kind });
+        trees.push({ id, crown: tree, bounds, trunk, grounded: false });
         continue;
       }
       const base = networkPoint(frame, asset.base);
+      groundControls.push(base);
       const top = networkPoint(frame, asset.top);
       const direction = top.subtract(base);
       const height = direction.length();
@@ -200,6 +285,11 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
       return kind === "tree" ? visibility.trees : kind === "power_pole" ? visibility.poles : kind === "power_line" && visibility.lines;
     },
     setOffsets(next: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>) { place(next); },
+    setSurfaceHeight(next: TreeSurface | undefined) {
+      if (disposed || next === surface) return;
+      surface = next;
+      placeTrunks(offsets, true);
+    },
     pick(ray: Ray, lineThreshold: number) {
       if (lines) lines.intersectionThreshold = lineThreshold;
       const infrastructure = scene.pickWithRay(ray, mesh =>
@@ -223,14 +313,20 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
     setVisibility(next: TwinAssetVisibility) {
       if (disposed) return;
       visibility = { ...next };
-      for (const tree of trees) tree.setEnabled(next.trees);
+      for (const { crown, bounds, trunk, grounded } of trees) {
+        crown.setEnabled(next.trees);
+        bounds.setEnabled(next.treeBounds);
+        trunk.setEnabled(next.trees && grounded);
+      }
       for (const pole of poles) pole.setEnabled(next.poles);
       for (const marker of poleMarkers) marker.setEnabled(next.poles);
       lines?.setEnabled(next.lines);
       visibleLines?.setEnabled(next.lines);
     },
-    setColors(poleColor: Color3, conductorColor: Color3, treeColor: Color3 = poleColor) {
+    setColors(poleColor: Color3, conductorColor: Color3, treeColor: Color3 = poleColor, trunkColor: Color3 = treeColor) {
       treeMaterial.emissiveColor.copyFrom(treeColor);
+      boundsTemplate.color.copyFrom(treeColor);
+      trunkMaterial.emissiveColor.copyFrom(trunkColor);
       material.emissiveColor.copyFrom(poleColor);
       lineColor = conductorColor.clone();
       if (visibleLines?.greasedLineMaterial) visibleLines.greasedLineMaterial.color = lineColor;
@@ -240,6 +336,9 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
       if (disposed) return;
       disposed = true;
       clear();
+      boundsTemplate.dispose();
+      trunkTemplate.dispose();
+      trunkMaterial.dispose();
       treeTemplate.dispose();
       treeMaterial.dispose();
       poleMarkerTemplate.dispose();

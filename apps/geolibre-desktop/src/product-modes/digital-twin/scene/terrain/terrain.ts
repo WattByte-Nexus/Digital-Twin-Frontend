@@ -3,6 +3,7 @@ import type { createTwinCamera } from "../camera";
 import { selectImageryTiles } from "../imagery/tile-geometry";
 import { createTileStreamer, ImageryLoadError } from "../imagery/tile-streamer";
 import type { ImagerySource, ImageryStatus, ImageryTile } from "../imagery/types";
+import type { SurveyGround } from "./survey-ground";
 
 /** The same public Terrarium source used by the former MapLibre terrain control. */
 export const TERRAIN_SOURCE: ImagerySource = {
@@ -21,6 +22,7 @@ export interface TerrainSurface {
   sample(longitude: number, latitude: number): number | undefined;
   readonly revision: number;
   readonly elevationRange: readonly [number, number] | undefined;
+  readonly meshRefinement?: Pick<SurveyGround, "bounds" | "coverageBounds" | "longitudeStep" | "latitudeStep">;
   revisionFor(tile: ImageryTile): string;
 }
 

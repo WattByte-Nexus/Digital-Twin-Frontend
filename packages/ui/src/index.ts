@@ -25,7 +25,7 @@ export {
   type DigitalTwinMapDisplaySettings,
   type DigitalTwinMapToolbarProps,
 } from "./components/digital-twin-map-toolbar";
-export { DigitalTwinReferenceControls, DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS, type DigitalTwinSurveyVisibility, type DigitalTwinSurveyControls, type DigitalTwinReferenceSettings } from "./components/digital-twin-reference-controls";
+export { DigitalTwinReferenceControls, DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS, DEFAULT_DIGITAL_TWIN_SURVEY_VISIBILITY, type DigitalTwinSurveyVisibility, type DigitalTwinSurveyControls, type DigitalTwinReferenceSettings } from "./components/digital-twin-reference-controls";
 export {
   DigitalTwinMapStatus,
   type DigitalTwinMapStatusProps,

@@ -21,9 +21,14 @@ const groups: { title: string; items: [keyof DigitalTwinReferenceSettings, strin
 export interface DigitalTwinSurveyVisibility {
   pointCloud: boolean;
   trees: boolean;
+  treeBounds: boolean;
   poles: boolean;
   lines: boolean;
 }
+
+export const DEFAULT_DIGITAL_TWIN_SURVEY_VISIBILITY: DigitalTwinSurveyVisibility = {
+  pointCloud: true, trees: true, treeBounds: false, poles: true, lines: true,
+};
 
 export interface DigitalTwinSurveyControls {
   visibility: DigitalTwinSurveyVisibility;
@@ -47,8 +52,8 @@ function SurveySection({ survey }: { survey: DigitalTwinSurveyControls }) {
       <p className="text-muted-foreground">{survey.status}</p>
       {survey.error ? <p className="text-destructive">{survey.error}</p> : null}
     </div>
-    {([["pointCloud", "Point cloud"], ["trees", "Segmented trees"], ["poles", "Measured poles"], ["lines", "Conductor lines"]] as const).map(([key, label]) =>
-      <DropdownMenuCheckboxItem key={key} className="min-h-11 rounded-lg" checked={survey.visibility[key]} onSelect={event => event.preventDefault()} onCheckedChange={checked => survey.onVisibilityChange({ ...survey.visibility, [key]: checked === true })}>{label}</DropdownMenuCheckboxItem>)}
+    {([["pointCloud", "Point cloud"], ["trees", "Segmented trees"], ["treeBounds", "Tree bounding boxes"], ["poles", "Measured poles"], ["lines", "Conductor lines"]] as const).map(([key, label]) =>
+      <DropdownMenuCheckboxItem key={key} className="min-h-11 rounded-lg" checked={survey.visibility[key]} disabled={key === "treeBounds" && !survey.visibility.trees} onSelect={event => event.preventDefault()} onCheckedChange={checked => survey.onVisibilityChange({ ...survey.visibility, [key]: checked === true })}>{label}</DropdownMenuCheckboxItem>)}
     <DropdownMenuCheckboxItem className="min-h-11 rounded-lg" checked={survey.includeGroundScan}
       disabled={!survey.visibility.pointCloud || !survey.name}
       onSelect={event => event.preventDefault()} onCheckedChange={checked => survey.onIncludeGroundScanChange(checked === true)}>

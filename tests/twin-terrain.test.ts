@@ -4,6 +4,7 @@ import { decodeTerrarium, sampleTerrainElevation, terrainTileRevision } from "..
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { TwinLocalFrame } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
 import { createImageryTileVertexData } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/imagery/tile-geometry";
+import { parseSurveyGround, surveyGroundHeight } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/terrain/survey-ground";
 
 test("Terrarium decoding preserves negative elevations and fractional meters", () => {
   assert.deepEqual([...decodeTerrarium(new Uint8ClampedArray([
@@ -128,4 +129,57 @@ test("coarse and fine terrain neighbors agree at shared vertices over uneven ele
       assert.ok(point.elevation! < elevation(point.longitude, point.latitude), "skirts must stay beneath their terrain edge");
     }
   }
+});
+
+test("survey terrain adds accurate local samples and retains exact shared tile edges", () => {
+  const westTile = { x: 6806, y: 12434, z: 15, key: "15/6806/12434" };
+  const eastTile = { ...westTile, x: westTile.x + 1, key: "15/6807/12434" };
+  const farTile = { ...westTile, x: westTile.x + 10, key: "15/6816/12434" };
+  const { longitude, latitude } = tileCoordinate(eastTile.x, eastTile.y + 0.53, eastTile.z);
+  const frame = new TwinLocalFrame({ longitude, latitude, elevation: 1700 });
+  const ground = parseSurveyGround({
+    bounds: [longitude - 0.00026, latitude - 0.00021, longitude + 0.00026, latitude + 0.00021],
+    columns: 5,
+    rows: 5,
+    elevationsMeters: Array.from({ length: 25 }, (_, i) => 1720 + (i % 5) * (1 + Math.floor(i / 5))),
+  });
+  assert.ok(ground);
+  const sample = (lon: number, lat: number) => surveyGroundHeight(ground, lon, lat, 1700) ?? 1700;
+  const standard = createImageryTileVertexData(westTile, frame, sample, false);
+  const west = createImageryTileVertexData(westTile, frame, sample, false, ground);
+  const east = createImageryTileVertexData(eastTile, frame, sample, false, ground);
+  assert.ok(west.positions!.length > standard.positions!.length);
+  const far = createImageryTileVertexData(farTile, frame, sample, false, ground);
+  const standardFar = createImageryTileVertexData(farTile, frame, sample, false);
+  assert.deepEqual(far.positions, standardFar.positions);
+  assert.deepEqual(far.indices, standardFar.indices);
+  assert.deepEqual(far.uvs, standardFar.uvs);
+  const point = {
+    longitude: ground.bounds[0] + ground.longitudeStep * 1.5,
+    latitude: ground.bounds[1] + ground.latitudeStep * 2.5,
+  };
+  const expected = frame.toWorld({ ...point, elevation: sample(point.longitude, point.latitude) });
+  function hasVertex(vertices: ArrayLike<number>) {
+    for (let index = 0; index < vertices.length; index += 3) {
+      if (Vector3.Distance(Vector3.FromArray(vertices, index), expected) < 1e-5) return true;
+    }
+    return false;
+  }
+  assert.equal(hasVertex(standard.positions!), false);
+  assert.equal(hasVertex(west.positions!), true, "the survey midpoint receives its exact elevation");
+  function edge(data: typeof west, u: number) {
+    const points: number[][] = [];
+    for (let i = 0; i < data.uvs!.length / 2; i++) {
+      if (data.uvs![2 * i] === u) points.push(Array.from(data.positions!.slice(i * 3, i * 3 + 3)));
+    }
+    return points;
+  }
+  assert.deepEqual(edge(west, 1), edge(east, 0));
+
+  const oversized = createImageryTileVertexData(westTile, frame, sample, false, {
+    ...ground,
+    longitudeStep: ground.longitudeStep / 200,
+    latitudeStep: ground.latitudeStep / 200,
+  });
+  assert.ok(oversized.positions!.length / 3 <= 32_768, "refinement remains within the terrain vertex budget");
 });

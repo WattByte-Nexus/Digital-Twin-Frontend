@@ -1,9 +1,11 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import "@babylonjs/core/Culling/ray";
 import { Engine } from "@babylonjs/core/Engines/engine";
 import { Scene } from "@babylonjs/core/scene";
 import { Camera } from "@babylonjs/core/Cameras/camera";
-import { createTerrain } from "./terrain/terrain";
+import { createTerrain, type TerrainSurface } from "./terrain/terrain";
+import { createSurveyTerrain } from "./terrain/survey-terrain";
+import type { SurveyGround } from "./terrain/survey-ground";
 import { createTwinCamera } from "./camera";
 import { createReferenceGrid, tokenColor } from "./reference-grid";
 import { createPointCloudLayer } from "./point-cloud/point-cloud-layer";
@@ -14,19 +16,17 @@ import type { TwinCoordinate, TwinSceneProps } from "./types";
 import { createImageryLayer } from "./imagery/imagery-layer";
 import { DEFAULT_TWIN_VIEW_LOCATION } from "./imagery/source";
 import type { ImageryStatus } from "./imagery/types";
-import { DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS } from "@geolibre/ui";
+import { DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS, DEFAULT_DIGITAL_TWIN_SURVEY_VISIBILITY } from "@geolibre/ui";
 import { createReferenceLayer } from "./reference/reference-layer";
 import { createObjectInteractions } from "./object-interactions";
 import { EMPTY_SCENE_OFFSETS, IMPORTED_POSITION } from "./object-position";
-
-const DEFAULT_SURVEY_VISIBILITY = { pointCloud: true, trees: true, poles: true, lines: true };
 
 /** Persistent Babylon viewport. React owns UI; Babylon owns the canvas and camera. */
 export function TwinScene({
   regionId, bounds, theme, viewMode, onReady, onError,
   networkAssets = EMPTY_NETWORK_ASSETS, assetPhase = "unassigned",
-  surveyVisibility = DEFAULT_SURVEY_VISIBILITY, pointCloudDataset = null, pointCloudRetryGeneration = 0, onPointCloudStatus, onInitialSurveyFrame,
-  objectOffsets = EMPTY_SCENE_OFFSETS, selectedObject = null, moveSelectedObject = false, onObjectSelect, onObjectMove, onObjectMoveCancel,
+  surveyVisibility = DEFAULT_DIGITAL_TWIN_SURVEY_VISIBILITY, pointCloudDataset = null, pointCloudRetryGeneration = 0, onPointCloudStatus, onInitialSurveyFrame,
+  objectOffsets = EMPTY_SCENE_OFFSETS, selectedObject = null, moveSelectedObject = false, onObjectSelect, onAssetHover, onObjectMove, onObjectMoveCancel,
   imagerySource = null, onImageryStatus, imageryRetryGeneration = 0,
   basemap = "satellite", referenceSource = null, referenceSettings = DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS,
   referenceRetryGeneration = 0, onReferenceStatus,
@@ -35,6 +35,9 @@ export function TwinScene({
   className = "",
 }: TwinSceneProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [publishedGround, setPublishedGround] = useState<{ key: string; grid: SurveyGround }>();
+  const groundKey = JSON.stringify([regionId, pointCloudDataset?.datasetId, pointCloudDataset?.version]);
+  const surveyGround = publishedGround?.key === groundKey ? publishedGround.grid : undefined;
   const callbacks = useRef({ onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus, onInitialSurveyFrame });
   callbacks.current = { onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus, onInitialSurveyFrame };
   const referenceStyle = useRef({ settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark" });
@@ -47,11 +50,11 @@ export function TwinScene({
   surveyNetwork.current = { assets: networkAssets, phase: assetPhase };
   const interactionOptions = useRef({
     offsets: objectOffsets, selection: selectedObject, moving: moveSelectedObject,
-    visibility: surveyVisibility, onObjectSelect, onObjectMove, onObjectMoveCancel,
+    visibility: surveyVisibility, onObjectSelect, onAssetHover, onObjectMove, onObjectMoveCancel,
   });
   interactionOptions.current = {
     offsets: objectOffsets, selection: selectedObject, moving: moveSelectedObject,
-    visibility: surveyVisibility, onObjectSelect, onObjectMove, onObjectMoveCancel,
+    visibility: surveyVisibility, onObjectSelect, onAssetHover, onObjectMove, onObjectMoveCancel,
   };
   const west = bounds?.west;
   const south = bounds?.south;
@@ -64,6 +67,7 @@ export function TwinScene({
     imageryVisible: boolean;
     pointCloudVisible: boolean;
     terrain: ReturnType<typeof createTerrain> | null;
+    surface?: TerrainSurface;
     physics: ReturnType<typeof import("./physics-test").createPhysicsTest> | null;
     imagery: ReturnType<typeof createImageryLayer> | null;
     references: ReturnType<typeof createReferenceLayer> | null;
@@ -293,7 +297,9 @@ export function TwinScene({
       publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0, residentBytes: 0, residentPoints: 0 });
       return;
     }
-    const layer = createPointCloudLayer(runtime.scene, runtime.navigation, pointCloudDataset, publish);
+    const layer = createPointCloudLayer(runtime.scene, runtime.navigation, pointCloudDataset, publish, undefined, grid => {
+      setPublishedGround(previous => previous?.key === groundKey ? previous : { key: groundKey, grid });
+    });
     runtime.pointCloud = layer;
     layer.setOffset(interactionOptions.current.offsets.get("survey") ?? IMPORTED_POSITION);
     layer.setVisible(surveyVisibilityRef.current.pointCloud);
@@ -308,7 +314,7 @@ export function TwinScene({
         if (runtimeRef.current === runtime) runtime.grid.setImageryVisible(runtime.imageryVisible);
       }
     };
-  }, [pointCloudDataset]);
+  }, [pointCloudDataset, groundKey]);
 
   useEffect(() => {
     framePublishedSurvey();
@@ -343,15 +349,23 @@ export function TwinScene({
     }
     const terrain = createTerrain(runtime.navigation, publish);
     runtime.terrain = terrain;
-    runtime.navigation.setSurfaceHeight(terrain.sample);
     terrain.setActive(runtime.active);
     if (runtime.active) terrain.update();
     return () => {
       terrain.dispose();
-      runtime.navigation.setSurfaceHeight(undefined);
       if (runtime.terrain === terrain) runtime.terrain = null;
     };
   }, [terrainEnabled]);
+
+  useEffect(() => {
+    const runtime = runtimeRef.current;
+    if (!runtime) return;
+    const flat = () => basemap === "none" ? undefined : runtime.navigation.getFrame().origin.elevation;
+    const surface = surveyGround ? createSurveyTerrain(surveyGround, runtime.terrain, flat) : runtime.terrain ?? undefined;
+    runtime.surface = surface;
+    runtime.network.setSurfaceHeight(surface ?? (basemap === "none" ? undefined : { revision: 0, sample: flat }));
+    runtime.navigation.setSurfaceHeight(terrainEnabled ? surface?.sample : undefined);
+  }, [terrainEnabled, surveyGround, basemap]);
 
   useEffect(() => {
     if (terrainRetryGeneration > 0) runtimeRef.current?.terrain?.retry();
@@ -375,7 +389,7 @@ export function TwinScene({
       publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0 });
       return;
     }
-    const imagery = createImageryLayer(runtime.scene, runtime.navigation, imagerySource, publish, runtime.terrain ?? undefined);
+    const imagery = createImageryLayer(runtime.scene, runtime.navigation, imagerySource, publish, runtime.surface);
     runtime.imagery = imagery;
     imagery.setActive(runtime.active);
     if (runtime.active) imagery.update();
@@ -386,7 +400,7 @@ export function TwinScene({
       runtime.imageryVisible = false;
       if (runtimeRef.current === runtime) runtime.grid.setImageryVisible(runtime.pointCloudVisible);
     };
-  }, [imagerySource, terrainEnabled, basemap]);
+  }, [imagerySource, terrainEnabled, basemap, surveyGround]);
 
   useEffect(() => {
     const runtime = runtimeRef.current;
@@ -402,12 +416,12 @@ export function TwinScene({
       }
     };
     if (!referenceSource || basemap === "none") { publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0 }); return; }
-    const references = createReferenceLayer(runtime.scene, runtime.navigation, referenceSource, referenceStyle.current, publish, runtime.terrain ?? undefined);
+    const references = createReferenceLayer(runtime.scene, runtime.navigation, referenceSource, referenceStyle.current, publish, runtime.surface);
     runtime.references = references;
     references.setActive(runtime.active);
     if (runtime.active) references.update();
     return () => { references.dispose(); if (runtime.references === references) runtime.references = null; };
-  }, [referenceSource, terrainEnabled, basemap]);
+  }, [referenceSource, terrainEnabled, basemap, surveyGround]);
 
   useEffect(() => {
     runtimeRef.current?.references?.setStyle(referenceStyle.current);
@@ -477,8 +491,9 @@ export function TwinScene({
     runtimeRef.current?.physics?.updateTheme();
     if (canvasRef.current) runtimeRef.current?.network.setColors(
       tokenColor(canvasRef.current, "--dt-survey-pole"), tokenColor(canvasRef.current, "--dt-survey-conductor"), tokenColor(canvasRef.current, "--dt-survey-tree"),
+      tokenColor(canvasRef.current, "--dt-survey-tree-trunk"),
     );
-    if (canvasRef.current) runtimeRef.current?.objectInteractions.setColor(tokenColor(canvasRef.current, "--primary"));
+    if (canvasRef.current) runtimeRef.current?.objectInteractions.setColors(tokenColor(canvasRef.current, "--primary"), tokenColor(canvasRef.current, "--foreground"));
   }, [theme]);
 
   return <canvas
