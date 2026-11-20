@@ -1,3 +1,4 @@
+import { imageryTile, setImageryToken } from "./twin-raster-fixture";
 import { expect, test, type Page } from "./test";
 import fixtures from "../tests/fixtures/digital-twin-engine.api-fixtures.json";
 import networkAssets from "../tests/fixtures/twin-network-assets.json";
@@ -33,7 +34,7 @@ function pointTile(crowns: boolean): Buffer {
   return buffer;
 }
 
-async function installSurvey(page: Page, options: { failTiles?: boolean; withAssets?: boolean; manifestGate?: Promise<unknown> } = {}) {
+async function installSurvey(page: Page, options: { failTiles?: boolean; withAssets?: boolean; withSampling?: boolean; manifestGate?: Promise<unknown> } = {}) {
   const requests: string[] = [];
   let failed = options.failTiles ?? false;
   await page.route("https://api.mapbox.com/**", route => route.fulfill({ status: 401, body: "Imagery unavailable in survey test" }));
@@ -47,7 +48,7 @@ async function installSurvey(page: Page, options: { failTiles?: boolean; withAss
     dataset_id: "golden-lidar", region_id: "golden-co", name: "Golden recipe12 fixture", status: "ready", format: "3d-tiles-point-cloud",
     tileset_url: "/survey-fixture/recipe12/tileset.json", bounds: [-105.2505, 39.7495, -105.2495, 39.7505], bounds_crs: "EPSG:4326",
     position_crs: "EPSG:4978", scene_scale: { linear_unit: "meter", meters_per_unit: 1 }, attributes: ["position", "color"],
-    point_count: pointCount, source_point_count: pointCount, minimum_spacing_m: 0.05, version: "recipe12", attribution: "Deterministic survey fixture",
+    point_count: pointCount, source_point_count: options.withSampling ? 1000 : pointCount, minimum_spacing_m: 0.05, version: "recipe12", attribution: "Deterministic survey fixture",
     updated_at: "2026-11-13T00:00:00Z", failure_code: null, latest_build: { status: "ready", version: "recipe12", updated_at: "2026-11-13T00:00:00Z", failure_code: null },
   };
   await page.route("**/api/v1/**", async route => {
@@ -73,7 +74,10 @@ async function installSurvey(page: Page, options: { failTiles?: boolean; withAss
       return;
     }
     await options.manifestGate;
-    await route.fulfill({ json: { asset: { version: "1.0", tilesetVersion: "recipe12" }, geometricError: 0, root: {
+    const extras = options.withSampling && path.includes("/full/") ? {
+      displaySampling: { voxelSizeMeters: 0.6, retainedPointCount: pointCount },
+    } : undefined;
+    await route.fulfill({ json: { asset: { version: "1.0", tilesetVersion: "recipe12", extras }, geometricError: 0, root: {
       boundingVolume: { box: [...ecef(longitude, latitude, manifestCenterElevation), 100, 0, 0, 0, 100, 0, 0, 0, 100] }, geometricError: 0, refine: "REPLACE",
       content: { uri: "points.pnts" }, extras: { pointCount },
     } } });
@@ -116,6 +120,18 @@ test("a published survey frames once with the surface clear of imported elevatio
   await page.goto("/regions/golden-co/live");
   await expect.poll(async () => (await cameraState(page)).target?.elevation).toBeCloseTo(manifestCenterElevation, 3);
   await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  const scene = page.getByTestId("twin-scene");
+  await expect.poll(() => scene.evaluate(element => {
+    const canvas = element as HTMLCanvasElement;
+    const gl = canvas.getContext("webgl2")!;
+    return new Promise<number>(resolve => requestAnimationFrame(() => {
+      const pixel = new Uint8Array(4);
+      gl.readPixels(5, 5, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      resolve(Math.max(...pixel.slice(0, 3)));
+    }));
+  })).toBeLessThan(50);
+  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
   await page.getByRole("button", { name: "Map surface", exact: true }).click();
   await expect(page.getByRole("menuitemradio", { name: "No basemap", exact: true })).toBeChecked();
   await page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true }).click();
@@ -130,6 +146,30 @@ test("a published survey frames once with the surface clear of imported elevatio
   expect(await cameraState(page)).toEqual(movedCamera);
   await page.getByRole("button", { name: "Map surface", exact: true }).click();
   await expect(page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true })).toBeChecked();
+});
+
+test("the RGB scan stays visible against satellite and elevated reference terrain", async ({ page }) => {
+  await installSurvey(page);
+  const aerial = await imageryTile(page, "#707070");
+  // Terrarium RGB encodes 1775 m, 30 m above the fixture's scan.
+  const dem = await imageryTile(page, "rgb(134, 239, 0)");
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ contentType: "image/png", body: aerial }));
+  await page.route("https://s3.amazonaws.com/elevation-tiles-prod/**", route => route.fulfill({ contentType: "image/png", body: dem }));
+  await page.goto("/regions/golden-co/live");
+  await setImageryToken(page, "imagery-test");
+  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  const surface = page.getByRole("button", { name: "Map surface", exact: true });
+  await surface.click();
+  await page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true }).click();
+  const canvas = page.getByTestId("twin-scene");
+  const phase = async (attribute: string) => JSON.parse(await canvas.getAttribute(attribute) ?? "{}").phase;
+  await expect.poll(() => phase("data-imagery-state")).toBe("ready");
+  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
+  await surface.click();
+  await page.getByRole("menuitemcheckbox", { name: "Terrain", exact: true }).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => phase("data-terrain-state")).toBe("ready");
+  await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
 });
 
 test("the survey manifest does not override camera navigation already in progress", async ({ page }) => {
@@ -195,10 +235,11 @@ test("full scan and crowns switch native content and release the previous points
 });
 
 test("scene objects expose source metadata and preview positions can be restored", async ({ page }) => {
-  await installSurvey(page, { withAssets: true });
+  await installSurvey(page, { withAssets: true, withSampling: true });
   await focusSurvey(page);
   await expect.poll(() => coloredPoints(page, false)).toBeGreaterThan(100);
   await page.getByRole("button", { name: "Map layers", exact: true }).click();
+  await expect(page.getByRole("menuitemradio", { name: "Scene scan", exact: true })).toBeChecked();
   await page.getByRole("menuitemcheckbox", { name: /^(Conductor )?lines$/i }).click();
   await page.getByRole("menuitemcheckbox", { name: /^(Measured )?poles$/i }).click();
   await page.keyboard.press("Escape");
@@ -209,6 +250,9 @@ test("scene objects expose source metadata and preview positions can be restored
   await page.mouse.click(centerX, centerY);
   const cloud = page.getByRole("complementary", { name: "Golden recipe12 fixture" });
   await expect(cloud.getByText("Deterministic survey fixture")).toBeVisible();
+  await expect(cloud.getByText("Scene scan points", { exact: true })).toBeVisible();
+  await expect(cloud.getByText(String(pointCount), { exact: true })).toBeVisible();
+  await expect(cloud.getByText("1,000", { exact: true })).toBeVisible();
   await expect(cloud.locator("[data-slot=card]")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
   await cloud.getByRole("button", { name: "Move", exact: true }).click();
   const cameraBefore = await canvas.getAttribute("data-camera-state");

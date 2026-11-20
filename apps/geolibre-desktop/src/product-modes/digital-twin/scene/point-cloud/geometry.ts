@@ -39,6 +39,21 @@ export interface PointTile {
   parent?: PointTile;
 }
 
+export interface PointCloudDisplaySampling {
+  retainedPointCount: number;
+  voxelSizeMeters: number;
+}
+
+export function pointCloudDisplaySampling(value: unknown): PointCloudDisplaySampling | undefined {
+  const statistics = (value as { asset?: { extras?: { displaySampling?: Partial<PointCloudDisplaySampling> } } } | null)
+    ?.asset?.extras?.displaySampling;
+  const retainedPointCount = statistics?.retainedPointCount;
+  const voxelSizeMeters = statistics?.voxelSizeMeters;
+  if (typeof retainedPointCount !== "number" || !Number.isSafeInteger(retainedPointCount) || retainedPointCount <= 0
+    || typeof voxelSizeMeters !== "number" || !Number.isFinite(voxelSizeMeters) || voxelSizeMeters <= 0) return undefined;
+  return { retainedPointCount, voxelSizeMeters };
+}
+
 /** Engine publication profile: explicit REPLACE hierarchy in ECEF, no tile transforms. */
 export function parsePointHierarchy(value: unknown, baseUrl: string): PointTile {
   let count = 0;

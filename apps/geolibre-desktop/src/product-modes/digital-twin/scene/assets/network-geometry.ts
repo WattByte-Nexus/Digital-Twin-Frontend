@@ -1,10 +1,52 @@
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { DigitalTwinAsset, DigitalTwinPowerLineAsset, DigitalTwinPowerPoleAsset, DigitalTwinTreeAsset } from "../../../../lib/digital-twin-assets";
-import type { TwinLocalFrame } from "../camera";
+import { TwinLocalFrame } from "../camera";
+import type { TwinCoordinate } from "../types";
 
 export type TwinSegmentedTreeAsset = DigitalTwinTreeAsset & { segmentation: NonNullable<DigitalTwinTreeAsset["segmentation"]> };
 export type TwinNetworkAsset = DigitalTwinPowerPoleAsset | DigitalTwinPowerLineAsset | TwinSegmentedTreeAsset;
 export const EMPTY_NETWORK_ASSETS: readonly TwinNetworkAsset[] = [];
+
+export function surveyAssociatedAssets(assets: readonly TwinNetworkAsset[], datasetId: string) {
+  const sourcePrefix = `point-cloud:${datasetId}:`;
+  return assets.filter(asset => asset.sourceRef?.startsWith(sourcePrefix));
+}
+
+/** Frame a span with nearby connections, favoring central junctions in the import. */
+export function surveyNeighborhood(assets: readonly TwinNetworkAsset[], datasetId: string, surveyCenter: TwinCoordinate) {
+  const associated = surveyAssociatedAssets(assets, datasetId);
+  const poles = new Map(associated.filter(asset => asset.kind === "power_pole").map(pole => [pole.assetId, pole]));
+  const spans = associated.flatMap(asset => {
+    if (asset.kind !== "power_line" || !asset.supportIds) return [];
+    const start = poles.get(asset.supportIds[0]);
+    const end = poles.get(asset.supportIds[1]);
+    return start && end ? [{ start, end }] : [];
+  });
+  const degree = new Map<string, number>();
+  for (const { start, end } of spans) {
+    for (const id of [start.assetId, end.assetId]) degree.set(id, (degree.get(id) ?? 0) + 1);
+  }
+  const frame = new TwinLocalFrame(surveyCenter);
+  let representative: { center: Vector3; edge: number; score: number } | undefined;
+  for (const { start, end } of spans) {
+    const startPoint = networkPoint(frame, start.base);
+    const endPoint = networkPoint(frame, end.base);
+    const center = startPoint.add(endPoint).scale(0.5);
+    const connections = (degree.get(start.assetId) ?? 1) + (degree.get(end.assetId) ?? 1);
+    const score = Math.hypot(center.x, center.z) / connections ** 2;
+    if (representative && representative.score <= score) continue;
+    const edge = Math.max(36, Math.min(90, Vector3.Distance(startPoint, endPoint) * 0.7));
+    representative = { center, edge, score };
+  }
+  if (!representative) return undefined;
+  const { center, edge } = representative;
+  const bottom = frame.toCoordinate(center.add(new Vector3(-edge, 0, -edge)));
+  const top = frame.toCoordinate(center.add(new Vector3(edge, 0, edge)));
+  return {
+    bounds: { west: bottom.longitude, south: bottom.latitude, east: top.longitude, north: top.latitude },
+    elevation: frame.toCoordinate(center).elevation,
+  };
+}
 
 /** Keep the canonical identities and measured geometry; never invent supports. */
 export function selectTwinNetworkAssets(assets: readonly DigitalTwinAsset[], regionId: string): TwinNetworkAsset[] {

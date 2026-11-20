@@ -1,8 +1,11 @@
 import "@babylonjs/core/Meshes/instancedMesh";
-import { CreateBox } from "@babylonjs/core/Meshes/Builders/boxBuilder";
 import { CreateCylinder } from "@babylonjs/core/Meshes/Builders/cylinderBuilder";
+import { CreateSphere } from "@babylonjs/core/Meshes/Builders/sphereBuilder";
 import { CreateLineSystem } from "@babylonjs/core/Meshes/Builders/linesBuilder";
+import { CreateGreasedLine } from "@babylonjs/core/Meshes/Builders/greasedLineBuilder";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
+import { GreasedLineMeshMaterialType } from "@babylonjs/core/Materials/GreasedLine/greasedLineMaterialInterfaces";
+import { Camera } from "@babylonjs/core/Cameras/camera";
 import { Quaternion, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import type { Color3 } from "@babylonjs/core/Maths/math.color";
 import type { Scene } from "@babylonjs/core/scene";
@@ -11,6 +14,7 @@ import type { LinesMesh } from "@babylonjs/core/Meshes/linesMesh";
 import type { Ray } from "@babylonjs/core/Culling/ray";
 import type { createTwinCamera } from "../camera";
 import { assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, type TwinSceneOffset, type TwinSceneObjectId } from "../object-position";
+import { SURVEY_RENDERING_GROUP } from "../rendering-groups";
 import { conductorPaths, EMPTY_NETWORK_ASSETS, networkAssetGeometryKey, networkPoint, treeEnvelope, type TwinNetworkAsset } from "./network-geometry";
 
 export interface TwinAssetVisibility { trees: boolean; poles: boolean; lines: boolean }
@@ -20,15 +24,22 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
   const template = CreateCylinder("network-pole-template", { height: 1, diameter: 2, tessellation: 12 }, scene);
   template.isVisible = false;
   template.isPickable = false;
+  template.renderingGroupId = SURVEY_RENDERING_GROUP;
   const material = new StandardMaterial("network-poles-material", scene);
   material.disableLighting = true;
   template.material = material;
-  const treeTemplate = CreateBox("network-tree-envelope-template", { size: 1 }, scene);
+  const poleMarkerTemplate = CreateSphere("network-pole-head-template", { diameter: 1, segments: 6 }, scene);
+  poleMarkerTemplate.isVisible = false;
+  poleMarkerTemplate.isPickable = false;
+  poleMarkerTemplate.renderingGroupId = SURVEY_RENDERING_GROUP;
+  poleMarkerTemplate.material = material;
+  const treeTemplate = CreateSphere("network-tree-envelope-template", { diameter: 1, segments: 8 }, scene);
   treeTemplate.isVisible = false;
   treeTemplate.isPickable = false;
+  treeTemplate.renderingGroupId = SURVEY_RENDERING_GROUP;
   const treeMaterial = new StandardMaterial("network-tree-envelopes-material", scene);
   treeMaterial.disableLighting = true;
-  treeMaterial.wireframe = true;
+  treeMaterial.alpha = 0.38;
   treeTemplate.material = treeMaterial;
   let trees: InstancedMesh[] = [];
   let visibility: TwinAssetVisibility = { trees: true, poles: true, lines: true };
@@ -37,7 +48,10 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
   let frame = navigation.getFrame();
   let dirty = false;
   let poles: InstancedMesh[] = [];
+  let poleMarkers: InstancedMesh[] = [];
+  let poleMarkerSize: number | undefined;
   let lines: LinesMesh | undefined;
+  let visibleLines: ReturnType<typeof CreateGreasedLine> | undefined;
   let lineColor: Color3 | undefined;
   let disposed = false;
   let offsets = EMPTY_SCENE_OFFSETS;
@@ -45,6 +59,19 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
   const assetKinds = new Map<TwinSceneObjectId, TwinNetworkAsset["kind"]>();
   const conductors: { id: TwinSceneObjectId; points: Vector3[][]; placed: Vector3[][] }[] = [];
   const segmentOwners: TwinSceneObjectId[] = [];
+
+  function sizePoleMarkers() {
+    if (!poleMarkers.length) return;
+    const { camera } = navigation;
+    const height = Math.max(1, scene.getEngine().getRenderHeight() * scene.getEngine().getHardwareScalingLevel());
+    const metersPerPixel = camera.mode === Camera.ORTHOGRAPHIC_CAMERA
+      ? ((camera.orthoTop ?? 1) - (camera.orthoBottom ?? -1)) / height
+      : 2 * camera.radius * Math.tan(camera.fov / 2) / height;
+    const size = Math.min(7, Math.max(0.38, 6 * metersPerPixel));
+    if (size === poleMarkerSize) return;
+    poleMarkerSize = size;
+    for (const marker of poleMarkers) marker.scaling.setAll(size);
+  }
 
   function place(next: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>, force = false) {
     for (const [mesh, { id, origin }] of instances) {
@@ -63,6 +90,16 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
     }
     if (lines && conductorsMoved) {
       CreateLineSystem("network-conductors", { instance: lines, lines: conductors.flatMap(group => group.placed) });
+      if (visibleLines) {
+        const shifts: number[] = [];
+        for (const { id, points } of conductors) {
+          const { east, up, north } = next.get(id) ?? IMPORTED_POSITION;
+          for (const path of points) {
+            for (let index = 0; index < path.length; index++) shifts.push(east, up, north, east, up, north);
+          }
+        }
+        visibleLines.offsets = shifts;
+      }
     }
     offsets = next;
   }
@@ -72,8 +109,13 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
     trees = [];
     for (const pole of poles) pole.dispose();
     poles = [];
+    for (const marker of poleMarkers) marker.dispose();
+    poleMarkers = [];
+    poleMarkerSize = undefined;
     lines?.dispose(false, true);
     lines = undefined;
+    visibleLines?.dispose(false, true);
+    visibleLines = undefined;
     instances.clear();
     assetKinds.clear();
     conductors.length = 0;
@@ -81,7 +123,11 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
   }
 
   function update() {
-    if (disposed || (!dirty && frame === navigation.getFrame())) return;
+    if (disposed) return;
+    if (!dirty && frame === navigation.getFrame()) {
+      sizePoleMarkers();
+      return;
+    }
     frame = navigation.getFrame();
     dirty = false;
     clear();
@@ -121,14 +167,31 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
       Quaternion.FromUnitVectorsToRef(Vector3.UpReadOnly, direction.scale(1 / height), pole.rotationQuaternion);
       pole.setEnabled(visibility.poles);
       poles.push(pole);
+      const marker = poleMarkerTemplate.createInstance(`network-pole-head:${asset.assetId}`);
+      marker.isPickable = true;
+      marker.setEnabled(visibility.poles);
+      instances.set(marker, { id, origin: top, kind: asset.kind });
+      poleMarkers.push(marker);
     }
     if (conductors.length) {
-      lines = CreateLineSystem("network-conductors", { lines: conductors.flatMap(group => group.placed), updatable: true, useVertexAlpha: false }, scene);
+      const paths = conductors.flatMap(group => group.placed);
+      lines = CreateLineSystem("network-conductors", { lines: paths, updatable: true, useVertexAlpha: false }, scene);
       lines.isPickable = true;
+      lines.isVisible = false;
       lines.setEnabled(visibility.lines);
-      if (lineColor) lines.color.copyFrom(lineColor);
+      visibleLines = CreateGreasedLine("network-conductor-strokes", { points: paths, updatable: true }, {
+        color: lineColor, materialType: GreasedLineMeshMaterialType.MATERIAL_TYPE_SIMPLE, sizeAttenuation: true,
+        width: 3 * scene.getEngine().getHardwareScalingLevel() ** -1,
+      }, scene);
+      visibleLines.isPickable = false;
+      visibleLines.renderingGroupId = SURVEY_RENDERING_GROUP;
+      if (visibleLines.material) visibleLines.material.zOffset = -1;
+      // Its displaced vertices may extend beyond the imported centerline's bounds.
+      visibleLines.alwaysSelectAsActiveMesh = true;
+      visibleLines.setEnabled(visibility.lines);
     }
     place(offsets, true);
+    sizePoleMarkers();
   }
 
   return {
@@ -162,13 +225,15 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
       visibility = { ...next };
       for (const tree of trees) tree.setEnabled(next.trees);
       for (const pole of poles) pole.setEnabled(next.poles);
+      for (const marker of poleMarkers) marker.setEnabled(next.poles);
       lines?.setEnabled(next.lines);
+      visibleLines?.setEnabled(next.lines);
     },
     setColors(poleColor: Color3, conductorColor: Color3, treeColor: Color3 = poleColor) {
       treeMaterial.emissiveColor.copyFrom(treeColor);
       material.emissiveColor.copyFrom(poleColor);
       lineColor = conductorColor.clone();
-      lines?.color.copyFrom(conductorColor);
+      if (visibleLines?.greasedLineMaterial) visibleLines.greasedLineMaterial.color = lineColor;
     },
     update,
     dispose() {
@@ -177,6 +242,7 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
       clear();
       treeTemplate.dispose();
       treeMaterial.dispose();
+      poleMarkerTemplate.dispose();
       template.dispose();
       material.dispose();
       assets = EMPTY_NETWORK_ASSETS;

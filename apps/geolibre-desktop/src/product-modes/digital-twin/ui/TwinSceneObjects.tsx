@@ -3,10 +3,12 @@ import {
   CommandInput, CommandItem, CommandList, Input, Popover, PopoverContent, PopoverTrigger, PropertyRow,
   Separator, surfaceThemeClassName, type SurfaceTheme,
 } from "@geolibre/ui";
-import { Box, Check, Move, RotateCcw, X } from "lucide-react";
+import { Box, Check, LoaderCircle, Move, RotateCcw, ScanLine, X } from "lucide-react";
+import type { DigitalTwinSurveyVisibility } from "@geolibre/ui";
 import { useId, useRef, useState } from "react";
 import type { DigitalTwinReadyPointCloudDataset } from "../../../lib/digital-twin-point-cloud";
 import type { TwinNetworkAsset } from "../scene/assets/network-geometry";
+import type { PointCloudDisplaySampling } from "../scene/point-cloud/geometry";
 import {
   assetSceneId, type TwinSceneObjectId, type TwinSceneOffset,
 } from "../scene/object-position";
@@ -24,8 +26,49 @@ function assetLabel(asset: TwinNetworkAsset) {
 
 function objectTitle(object: SceneObject) {
   if ("datasetId" in object) return object.name;
+  const numberedAsset = /-(pole|tree)-(\d+)$/.exec(object.assetId);
+  if (numberedAsset) return `${assetLabel(object)} ${Number(numberedAsset[2])}`;
+  const numberedSpan = /-wire-(\d+)-(\d+)$/.exec(object.assetId);
+  if (numberedSpan) return `Conductor ${Number(numberedSpan[1])}–${Number(numberedSpan[2])}`;
   if (object.kind === "power_line" && object.name) return object.name;
   return object.assetId;
+}
+
+const SCENE_KEY = [
+  { layer: "poles", name: "Poles", shape: "h-3 w-1.5 rounded-full bg-[hsl(var(--dt-survey-pole))]" },
+  { layer: "lines", name: "Conductors", shape: "h-0.5 w-3 rounded-full bg-[hsl(var(--dt-survey-conductor))]" },
+  { layer: "trees", name: "Trees", shape: "size-2.5 rounded-full bg-[hsl(var(--dt-survey-tree))]" },
+] as const;
+
+export function TwinSceneKey({
+  visibility, scanStatus, loading,
+}: {
+  visibility: DigitalTwinSurveyVisibility;
+  scanStatus: string;
+  loading: boolean;
+}) {
+  return (
+    <aside aria-label="Survey scene key" className="pointer-events-auto">
+      <Card surface="panel" className="gap-1.5 px-3 py-2 text-xs">
+        <div className="flex items-center gap-2 font-medium" role="status">
+          {loading
+            ? <LoaderCircle aria-hidden="true" className="size-3.5 shrink-0 text-primary motion-safe:animate-spin" />
+            : <ScanLine aria-hidden="true" className="size-3.5 shrink-0 text-primary" />}
+          {scanStatus}
+        </div>
+        <ul className="flex flex-wrap items-center gap-x-3 gap-y-1 text-muted-foreground" role="list">
+          {SCENE_KEY.map(({ layer, name, shape }) => (
+            <li key={layer} className="flex items-center gap-1.5">
+              <span className="grid size-3 place-items-center" aria-hidden="true">
+                <span className={`${shape} ${visibility[layer] ? "" : "opacity-30"}`} />
+              </span>
+              {name}{visibility[layer] ? null : <span className="sr-only"> (hidden)</span>}
+            </li>
+          ))}
+        </ul>
+      </Card>
+    </aside>
+  );
 }
 
 export function sceneObjectImportedPoint(object: SceneObject, surveyCenter?: TwinCoordinate): TwinCoordinate {
@@ -120,7 +163,7 @@ export function TwinSceneObjectPicker({
 const meters = (value: number) => `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} m`;
 const location = (longitude: number, latitude: number) => `${latitude.toFixed(6)}, ${longitude.toFixed(6)}`;
 
-function SceneObjectMetadata({ object }: { object: SceneObject }) {
+function SceneObjectMetadata({ object, sampling }: { object: SceneObject; sampling?: PointCloudDisplaySampling }) {
   return (
     <dl className="divide-y">
       {"datasetId" in object ? (
@@ -128,13 +171,14 @@ function SceneObjectMetadata({ object }: { object: SceneObject }) {
           <PropertyRow label="Dataset ID" value={object.datasetId} />
           <PropertyRow label="Source" value={object.attribution} />
           <PropertyRow label="Version" value={object.version} />
+          {sampling ? <PropertyRow label="Scene scan points" value={sampling.retainedPointCount.toLocaleString()} /> : null}
           <PropertyRow label="Source points" value={object.sourcePointCount.toLocaleString()} />
-          <PropertyRow label="Minimum spacing" value={meters(object.minimumSpacingMeters)} />
+          {sampling ? <PropertyRow label="Sampling grid" value={meters(sampling.voxelSizeMeters)} /> : (
+            <PropertyRow label="Minimum spacing" value={meters(object.minimumSpacingMeters)} />
+          )}
         </>
       ) : (
         <>
-          <PropertyRow label="Asset ID" value={object.assetId} />
-          {object.sourceRef ? <PropertyRow label="Source reference" value={object.sourceRef} /> : null}
           {object.kind === "tree" ? (
             <>
               {object.species ? <PropertyRow label="Species" value={object.species} /> : null}
@@ -144,6 +188,7 @@ function SceneObjectMetadata({ object }: { object: SceneObject }) {
             </>
           ) : object.kind === "power_pole" ? (
             <>
+              <PropertyRow label="Pole height" value={meters(object.top.elevationM - object.base.elevationM)} />
               <PropertyRow label="Imported base" value={location(object.base.lon, object.base.lat)} />
               <PropertyRow label="Base elevation" value={meters(object.base.elevationM)} />
               <PropertyRow label="Top elevation" value={meters(object.top.elevationM)} />
@@ -151,13 +196,16 @@ function SceneObjectMetadata({ object }: { object: SceneObject }) {
             </>
           ) : (
             <>
+              {object.name && object.name !== objectTitle(object) ? <PropertyRow label="Survey span" value={object.name} /> : null}
+              {object.conductor ? <PropertyRow label="Span length" value={meters(object.conductor.spanLengthM)} /> : null}
               {object.supportIds ? <PropertyRow label="Supports" value={object.supportIds.join(", ")} /> : null}
               <PropertyRow label="Imported start" value={location(object.coordinates[0].lon, object.coordinates[0].lat)} />
               <PropertyRow label="Imported end" value={location(object.coordinates[1].lon, object.coordinates[1].lat)} />
               {object.measuredPath ? <PropertyRow label="Path vertices" value={object.measuredPath.length} /> : null}
-              {object.conductor ? <PropertyRow label="Span length" value={meters(object.conductor.spanLengthM)} /> : null}
             </>
           )}
+          <PropertyRow label="Asset ID" value={object.assetId} />
+          {object.sourceRef ? <PropertyRow label="Source reference" value={object.sourceRef} /> : null}
         </>
       )}
       <PropertyRow label="Region" value={object.regionId} />
@@ -172,9 +220,10 @@ const POSITION_AXES = [
 ] as const;
 
 export function TwinSceneProperties({
-  object, offset, moving, modified, onMoveModeChange, onOffsetChange, onReset, onClose,
+  object, sampling, offset, moving, modified, onMoveModeChange, onOffsetChange, onReset, onClose,
 }: {
   object: SceneObject;
+  sampling?: PointCloudDisplaySampling;
   offset: TwinSceneOffset;
   moving: boolean;
   modified: boolean;
@@ -239,7 +288,7 @@ export function TwinSceneProperties({
             </p>
           </div>
           <Separator />
-          <SceneObjectMetadata object={object} />
+          <SceneObjectMetadata object={object} sampling={sampling} />
         </CardContent>
       </Card>
     </aside>

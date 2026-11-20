@@ -1,39 +1,36 @@
 import { Camera } from "@babylonjs/core/Cameras/camera";
 import { Frustum } from "@babylonjs/core/Maths/math.frustum";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
-import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Mesh } from "@babylonjs/core/Meshes/mesh";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
-import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
 import type { Ray } from "@babylonjs/core/Culling/ray";
 import type { Scene } from "@babylonjs/core/scene";
 import type { DigitalTwinReadyPointCloudDataset } from "../../../../lib/digital-twin-point-cloud";
 import type { createTwinCamera } from "../camera";
-import { parsePointHierarchy, ecefCoordinate, tileSphere, type PointTile } from "./geometry";
+import { parsePointHierarchy, pointCloudDisplaySampling, ecefCoordinate, tileSphere, type PointCloudDisplaySampling, type PointTile } from "./geometry";
 import { createPointProcessor, type PointProcessor, type PreparedPoints } from "./processor";
 import type { TwinCoordinate } from "../types";
 import { coveringTiles, selectPointTiles } from "./selection";
 import { IMPORTED_POSITION, type TwinSceneOffset } from "../object-position";
+import { createPointSurface, surveyPointDiameter } from "./point-surface";
+import { SURVEY_RENDERING_GROUP } from "../rendering-groups";
 
 export interface PointCloudStatus {
   phase: "disabled" | "loading" | "ready" | "error";
   loaded: number; pending: number; failed: number;
   residentBytes: number; residentPoints: number;
   center?: TwinCoordinate;
+  displaySampling?: PointCloudDisplaySampling;
 }
 const MAX_POINTS = 2_000_000, MAX_BYTES = 256 * 1024 ** 2, MAX_TILES = 128, MAX_REQUESTS = 6;
 interface Resident { mesh: Mesh; source: number; origin: Vector3; positions: Float32Array; points: number; bytes: number; used: number }
 
 /** Native Babylon point rendering with a camera frontier and atomic parent replacement. */
 export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeof createTwinCamera>, dataset: DigitalTwinReadyPointCloudDataset, onStatus: (status: PointCloudStatus) => void, processor: PointProcessor = createPointProcessor()) {
-  const material = new StandardMaterial("survey-point-material", scene);
-  material.pointsCloud = true;
-  material.pointSize = 2;
-  material.disableLighting = true;
-  material.emissiveColor = Color3.White();
-  material.backFaceCulling = false;
+  const material = createPointSurface(scene);
   let active = true, visible = true, disposed = false, dirty = true;
   let root: PointTile | undefined;
+  let displaySampling: PointCloudDisplaySampling | undefined;
   let manifestFailed = false;
   let manifest: AbortController | undefined;
   let frame = navigation.getFrame();
@@ -58,9 +55,11 @@ export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeo
     if (disposed) return;
     const { points, bytes } = totals();
     const status: PointCloudStatus = {
-      phase: !active || !visible ? "disabled" : manifestFailed || failed.size ? "error" : !root || manifest || pending.size || projecting ? "loading" : "ready",
+      phase: !active || !visible ? "disabled" : manifestFailed || failed.size ? "error"
+        : !root || manifest || pending.size || projecting || (dirty && residents.size === 0) ? "loading" : "ready",
       loaded: residents.size, pending: pending.size + (manifest ? 1 : 0) + projecting, failed: failed.size + Number(manifestFailed), residentBytes: bytes, residentPoints: points,
       center: root ? ecefCoordinate(root.box[0], root.box[1], root.box[2]) : undefined,
+      displaySampling,
     };
     const key = JSON.stringify(status);
     if (key !== statusKey) { statusKey = key; onStatus(status); }
@@ -83,9 +82,13 @@ export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeo
       const bytes = await readBounded(response, 16 * 1024 ** 2);
       if (disposed || controller.signal.aborted || manifest !== controller) return;
       const text = new TextDecoder().decode(bytes);
-      const parsed = parsePointHierarchy(JSON.parse(text), response.url || dataset.tilesetUrl);
+      const document = JSON.parse(text);
+      const parsed = parsePointHierarchy(document, response.url || dataset.tilesetUrl);
       if (disposed || controller.signal.aborted || manifest !== controller) return;
-      root = parsed; manifestFailed = false; dirty = true;
+      root = parsed;
+      displaySampling = pointCloudDisplaySampling(document);
+      manifestFailed = false;
+      dirty = true;
     } catch { if (!controller.signal.aborted && !disposed) manifestFailed = true; }
     finally { if (manifest === controller) manifest = undefined; publish(); }
   }
@@ -97,8 +100,13 @@ export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeo
     item.positions = data.positions;
     applyOffset(item);
     item.mesh.setVerticesData(VertexBuffer.PositionKind, data.positions, false, 3);
-    if (data.colors) item.mesh.setVerticesData(VertexBuffer.ColorKind, data.colors, false, 4);
     item.mesh.refreshBoundingInfo();
+    if (data.colors) {
+      const diameter = surveyPointDiameter(data.positions, item.mesh.getBoundingInfo().boundingBox, dataset.minimumSpacingMeters);
+      // PNTS colors are opaque. Use the fourth render channel for footprint size.
+      for (let index = 3; index < data.colors.length; index += 4) data.colors[index] = diameter;
+      item.mesh.setVerticesData(VertexBuffer.ColorKind, data.colors, false, 4);
+    }
   }
   async function rebase() {
     const generation = ++rebaseGeneration;
@@ -134,6 +142,7 @@ export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeo
       }
       if (disposed || controller.signal.aborted || pending.get(tile) !== controller || !wanted.has(tile)) { if (!disposed) processor.remove(source); return; }
       const mesh = new Mesh(`survey-points:${tile.id}`, scene);
+      mesh.renderingGroupId = SURVEY_RENDERING_GROUP;
       mesh.material = material;
       mesh.isPickable = false;
       mesh.isUnIndexed = true;
@@ -173,6 +182,8 @@ export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeo
     };
     const inView = (tile: PointTile) => { const s = sphere(tile); return planes.every(plane => plane.dotCoordinate(s.center) >= -s.radius); };
     const height = Math.max(1, camera.getEngine().getRenderHeight() * camera.viewport.height);
+    material.setFloat("renderHeight", height);
+    material.setFloat("pixelRatio", 1 / camera.getEngine().getHardwareScalingLevel());
     const resolution = (tile: PointTile) => camera.mode === Camera.ORTHOGRAPHIC_CAMERA
       ? Math.max(1e-6, ((camera.orthoTop ?? 1) - (camera.orthoBottom ?? -1)) / height)
       : 2 * Math.max(1, Vector3.Distance(camera.position, sphere(tile).center) - sphere(tile).radius) * Math.tan(camera.fov / 2) / height;

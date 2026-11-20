@@ -29,6 +29,7 @@ export interface DigitalTwinSurveyControls {
   visibility: DigitalTwinSurveyVisibility;
   onVisibilityChange(value: DigitalTwinSurveyVisibility): void;
   view: "full" | "crowns";
+  fullScanLabel?: string;
   onViewChange(value: "full" | "crowns"): void;
   name?: string;
   status: string;
@@ -51,7 +52,7 @@ function SurveySection({ survey }: { survey: DigitalTwinSurveyControls }) {
       <DropdownMenuCheckboxItem key={key} className="min-h-11 rounded-lg" checked={survey.visibility[key]} onSelect={event => event.preventDefault()} onCheckedChange={checked => survey.onVisibilityChange({ ...survey.visibility, [key]: checked === true })}>{label}</DropdownMenuCheckboxItem>)}
     <DropdownMenuLabel>Point-cloud view</DropdownMenuLabel>
     <DropdownMenuRadioGroup value={survey.view} onValueChange={value => { if (value === "full" || value === "crowns") survey.onViewChange(value); }}>
-      <DropdownMenuRadioItem value="full" className="min-h-11 rounded-lg" onSelect={event => event.preventDefault()}>Full scan</DropdownMenuRadioItem>
+      <DropdownMenuRadioItem value="full" className="min-h-11 rounded-lg" onSelect={event => event.preventDefault()}>{survey.fullScanLabel ?? "Full scan"}</DropdownMenuRadioItem>
       <DropdownMenuRadioItem value="crowns" className="min-h-11 rounded-lg" onSelect={event => event.preventDefault()}>Tree crowns</DropdownMenuRadioItem>
     </DropdownMenuRadioGroup>
     {survey.onFocus ? <DropdownMenuItem className="min-h-11 rounded-lg" disabled={survey.focusDisabled} onSelect={survey.onFocus}>Focus on survey</DropdownMenuItem> : null}

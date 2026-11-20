@@ -69,12 +69,14 @@ import { type ScenarioRunRequest } from "./simulation-flow";
 import { PersistentTwinSceneHost } from "./PersistentTwinSceneHost";
 import { TwinScene } from "../scene/TwinScene";
 import type { TwinCoordinate, TwinSceneController, TwinSceneSelection } from "../scene/types";
+import type { PointCloudDisplaySampling } from "../scene/point-cloud/geometry";
 import { TwinLocalFrame } from "../scene/camera";
+import { surveyAssociatedAssets } from "../scene/assets/network-geometry";
 import {
   assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, setSceneOffset,
   type TwinSceneObjectId, type TwinSceneOffset,
 } from "../scene/object-position";
-import { sceneObjectImportedPoint, TwinSceneObjectPicker, TwinSceneProperties } from "./TwinSceneObjects";
+import { sceneObjectImportedPoint, TwinSceneKey, TwinSceneObjectPicker, TwinSceneProperties } from "./TwinSceneObjects";
 import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { DEFAULT_TWIN_VIEW_LOCATION, resolveTwinImagerySource, resolveTwinReferenceSource, type TwinBasemap } from "../scene/imagery/source";
 import type { ImageryStatus } from "../scene/imagery/types";
@@ -353,6 +355,7 @@ export function DigitalTwinMapWorkspace({
   const [surveyVisibility, setSurveyVisibility] = useState({ pointCloud: true, trees: true, poles: true, lines: true });
   const [surveyView, setSurveyView] = useState<"full" | "crowns">("full");
   const [surveyCenter, setSurveyCenter] = useState<TwinCoordinate>();
+  const [scanSampling, setScanSampling] = useState<{ version: string; statistics: PointCloudDisplaySampling }>();
   const [pointCloudPhase, setPointCloudPhase] = useState<"disabled" | "loading" | "ready" | "error">("disabled");
   const [pointCloudRetryGeneration, setPointCloudRetryGeneration] = useState(0);
   const [referenceSettings, setReferenceSettings] = useState(DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS);
@@ -448,11 +451,20 @@ export function DigitalTwinMapWorkspace({
   const sceneAssets = useTwinSceneAssets(digitalTwinApiUrl, activeCatalogRegion?.id, showLiveSceneChrome);
 
   const survey = useTwinPointCloud(digitalTwinApiUrl, activeCatalogRegion?.id, showLiveSceneChrome);
+  const [surveyInspectionRegionId, setSurveyInspectionRegionId] = useState<string>();
   const pointCloudDataset = useMemo(() => survey.dataset ? {
     ...survey.dataset,
     tilesetUrl: surveyView === "full" ? new URL("full/tileset.json", survey.dataset.tilesetUrl).href : survey.dataset.tilesetUrl,
   } : null, [survey.dataset, surveyView]);
+  const activeScanSampling = scanSampling?.version === pointCloudDataset?.version ? scanSampling?.statistics : undefined;
   const interactionEnabled = showLiveSceneChrome && activeDestination === "live";
+  const surveyScope = surveyVisibility.pointCloud && interactionEnabled
+    && activeCatalogRegion?.id === surveyInspectionRegionId ? survey.dataset?.datasetId : undefined;
+  const networkAssets = useMemo(() => {
+    if (!surveyScope) return sceneAssets.assets;
+    const associated = surveyAssociatedAssets(sceneAssets.assets, surveyScope);
+    return associated.length ? associated : sceneAssets.assets;
+  }, [sceneAssets.assets, surveyScope]);
   const sceneIdentity = JSON.stringify([digitalTwinApiUrl, activeCatalogRegion?.id, survey.dataset?.datasetId, survey.dataset?.version]);
   const [preview, setPreview] = useState({
     sceneIdentity,
@@ -466,7 +478,7 @@ export function DigitalTwinMapWorkspace({
   const selection = interactionEnabled ? preview.selection : null;
   const selectedObject = selection?.id === "survey"
     ? survey.dataset
-    : selection && sceneAssets.assets.find(asset => assetSceneId(asset.assetId) === selection.id);
+    : selection && networkAssets.find(asset => assetSceneId(asset.assetId) === selection.id);
   const selectedOffset = selection ? preview.offsets.get(selection.id) ?? IMPORTED_POSITION : IMPORTED_POSITION;
 
   function selectSceneObject(next: TwinSceneSelection | null) {
@@ -490,6 +502,7 @@ export function DigitalTwinMapWorkspace({
   }
 
   function showSurveySurface() {
+    setSurveyInspectionRegionId(activeCatalogRegion?.id);
     setBasemap("none");
     setTerrainEnabled(false);
   }
@@ -518,6 +531,12 @@ export function DigitalTwinMapWorkspace({
     : pointCloudPhase === "error" ? "Some survey tiles could not load"
     : "Published survey ready";
   const retrySurvey = () => { survey.retry(); setPointCloudRetryGeneration(value => value + 1); };
+  const scanLoading = surveyVisibility.pointCloud && (survey.loading || pointCloudPhase === "loading");
+  const scanStatus = !surveyVisibility.pointCloud ? "RGB scan hidden"
+    : scanLoading ? "Streaming RGB scan…"
+    : pointCloudPhase === "error" || survey.error ? "RGB scan incomplete"
+    : survey.dataset && pointCloudPhase === "ready" ? "RGB scan ready"
+    : survey.dataset ? "Preparing RGB scan…" : "No published scan";
 
   useEffect(() => {
     const controller = new AbortController();
@@ -772,6 +791,7 @@ export function DigitalTwinMapWorkspace({
   const zoomIn = () => sceneControllerRef.current?.zoomBy(1.25);
   const zoomOut = () => sceneControllerRef.current?.zoomBy(0.8);
   const frameView = () => {
+    setSurveyInspectionRegionId(undefined);
     if (selectedRegionBounds) sceneControllerRef.current?.focusBounds(selectedRegionBounds);
     else sceneControllerRef.current?.resetView(DEFAULT_TWIN_VIEW_LOCATION);
   };
@@ -834,7 +854,7 @@ export function DigitalTwinMapWorkspace({
         bounds={activeCatalogRegion?.bounds}
         theme={activeThemeMode}
         viewMode={viewMode}
-        networkAssets={sceneAssets.assets}
+        networkAssets={networkAssets}
         assetPhase={sceneAssets.phase}
         objectOffsets={interactionEnabled ? preview.offsets : EMPTY_SCENE_OFFSETS}
         selectedObject={selectedObject ? selection : null}
@@ -846,7 +866,15 @@ export function DigitalTwinMapWorkspace({
         pointCloudDataset={pointCloudDataset}
         onInitialSurveyFrame={interactionEnabled ? showSurveySurface : undefined}
         pointCloudRetryGeneration={pointCloudRetryGeneration}
-        onPointCloudStatus={status => { setPointCloudPhase(status.phase); setSurveyCenter(previous => previous?.longitude === status.center?.longitude && previous?.latitude === status.center?.latitude && previous?.elevation === status.center?.elevation ? previous : status.center); }}
+        onPointCloudStatus={status => {
+          setPointCloudPhase(status.phase);
+          setSurveyCenter(previous => previous?.longitude === status.center?.longitude && previous?.latitude === status.center?.latitude && previous?.elevation === status.center?.elevation ? previous : status.center);
+          const statistics = status.displaySampling;
+          if (statistics && pointCloudDataset) {
+            setScanSampling(previous => previous?.version === pointCloudDataset.version
+              ? previous : { version: pointCloudDataset.version, statistics });
+          }
+        }}
         onReady={handleSceneReady}
         onError={setSceneError}
         imagerySource={imagerySource}
@@ -861,11 +889,14 @@ export function DigitalTwinMapWorkspace({
         terrainRetryGeneration={terrainRetryGeneration}
         onTerrainStatus={status => setTerrainStatus(status.phase)}
       />
-      {imagerySource && basemap !== "none" ? (
-        <div className="pointer-events-none absolute inset-x-4 bottom-2 z-10 flex justify-end">
-          <div className="pointer-events-auto"><TwinImageryAttribution source={imagerySource} terrainEnabled={terrainEnabled} /></div>
-        </div>
-      ) : null}
+      <div className="pointer-events-none absolute inset-x-4 bottom-2 z-10 flex flex-wrap items-end gap-2">
+        {interactionEnabled && (survey.loading || survey.dataset || networkAssets.length > 0) ? (
+          <TwinSceneKey visibility={surveyVisibility} scanStatus={scanStatus} loading={scanLoading} />
+        ) : null}
+        {imagerySource && basemap !== "none" ? (
+          <div className="pointer-events-auto ms-auto"><TwinImageryAttribution source={imagerySource} terrainEnabled={terrainEnabled} /></div>
+        ) : null}
+      </div>
       {sceneError ? (
         <div role="alert" className="surface-glass-overlay absolute inset-x-4 top-4 z-20 rounded-lg border border-destructive p-4 text-sm text-foreground">
           <p className="font-semibold">The 3D viewport could not start</p>
@@ -878,6 +909,7 @@ export function DigitalTwinMapWorkspace({
           {selectedObject && selection ? (
             <TwinSceneProperties key={selection.id}
               object={selectedObject}
+              sampling={activeScanSampling}
               offset={selectedOffset}
               moving={preview.moving}
               modified={preview.offsets.has(selection.id)}
@@ -928,9 +960,9 @@ export function DigitalTwinMapWorkspace({
               <Maximize aria-hidden="true" className="size-4 text-foreground" strokeWidth={2.5} />
             </Button>
           </div>
-          <div className={`absolute bottom-16 right-4 z-10 flex flex-col items-end gap-2 ${selectedObject ? "max-sm:inset-x-16 max-sm:top-4 max-sm:bottom-auto" : ""}`}>
+          <div className={`absolute bottom-16 right-4 z-10 flex flex-col items-end gap-2 ${selectedObject || survey.dataset ? "max-sm:inset-x-16 max-sm:top-4 max-sm:bottom-auto" : ""}`}>
             <DigitalTwinMonitoringStatus
-              className={selectedObject ? "max-sm:[&_[data-slot=badge]>span:last-child]:hidden" : undefined}
+              className={selectedObject || survey.dataset ? "max-sm:[&_[data-slot=badge]>span:last-child]:hidden" : undefined}
               detail={monitoringStatus.detail}
               label={monitoringStatus.label}
               themeMode={activeThemeMode}
@@ -1048,12 +1080,13 @@ export function DigitalTwinMapWorkspace({
                       onRetry={() => setReferenceRetryGeneration(generation => generation + 1)}
                       survey={{ visibility: surveyVisibility, onVisibilityChange: setSurveyVisibility,
                         view: surveyView, onViewChange: setSurveyView, name: survey.dataset?.name,
+                        fullScanLabel: activeScanSampling ? "Scene scan" : undefined,
                         status: surveyStatus, attribution: survey.dataset?.attribution, error: survey.error,
                         onRetry: retrySurvey, focusDisabled: !survey.dataset || !surveyCenter,
                         onFocus: focusSurvey,
                       }} />
                     {interactionEnabled ? (
-                      <TwinSceneObjectPicker assets={sceneAssets.assets} survey={survey.dataset} theme={activeThemeMode}
+                      <TwinSceneObjectPicker assets={networkAssets} survey={survey.dataset} theme={activeThemeMode}
                         modifiedCount={preview.offsets.size}
                         onResetAll={() => setPreview(current => ({ ...current, offsets: EMPTY_SCENE_OFFSETS, moving: false }))}
                         onSelect={(id, object) => {

@@ -9,7 +9,7 @@ import type { Scene } from "@babylonjs/core/scene";
 import { DAY_HORIZON, DAY_SKY } from "../weather-time-of-day-presentation";
 
 /** Camera-centered daylight sky using the former map's blue/horizon palette. */
-export function createTwinSky(scene: Scene, camera: ArcRotateCamera) {
+export function createTwinSky(scene: Scene, camera: ArcRotateCamera, showDaylight: () => boolean) {
   const sky = CreateSphere("twin-sky", { diameter: 2, segments: 32, sideOrientation: Mesh.BACKSIDE }, scene);
   sky.infiniteDistance = true;
   sky.isPickable = false;
@@ -35,7 +35,7 @@ export function createTwinSky(scene: Scene, camera: ArcRotateCamera) {
     // Remain beyond the bounded terrain footprint and inside the far clip plane
     // at every zoom. Infinite distance follows panning and geographic rebasing.
     sky.scaling.setAll(camera.maxZ * 0.45);
-    sky.setEnabled(camera.mode !== Camera.ORTHOGRAPHIC_CAMERA);
+    sky.setEnabled(camera.mode !== Camera.ORTHOGRAPHIC_CAMERA && showDaylight());
   };
   update();
   const observer = scene.onBeforeRenderObservable.add(update);

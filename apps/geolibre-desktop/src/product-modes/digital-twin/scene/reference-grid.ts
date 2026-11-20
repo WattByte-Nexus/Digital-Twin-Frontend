@@ -7,9 +7,11 @@ import type { Scene } from "@babylonjs/core/scene";
 import type { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
 
 export function tokenColor(element: HTMLElement, token: string): Color3 {
+  const color = getComputedStyle(element).getPropertyValue(token).trim();
+  if (!color) throw new Error(`Missing scene theme color ${token}.`);
   const context = document.createElement("canvas").getContext("2d");
   if (!context) throw new Error("Canvas color conversion is unavailable.");
-  context.fillStyle = `hsl(${getComputedStyle(element).getPropertyValue(token).trim()})`;
+  context.fillStyle = `hsl(${color})`;
   context.fillRect(0, 0, 1, 1);
   const [r, g, b] = context.getImageData(0, 0, 1, 1).data;
   return new Color3(r / 255, g / 255, b / 255);

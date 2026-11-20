@@ -10,6 +10,7 @@ import type { createNetworkLayer } from "./assets/network-layer";
 import type { createPointCloudLayer } from "./point-cloud/point-cloud-layer";
 import { IMPORTED_POSITION, type TwinSceneObjectId, type TwinSceneOffset } from "./object-position";
 import type { TwinSceneSelection } from "./types";
+import { SELECTION_RENDERING_GROUP } from "./rendering-groups";
 
 interface ObjectInteractionOptions {
   offsets: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>;
@@ -48,7 +49,7 @@ export function createObjectInteractions(
   const marker = CreateLineSystem("scene-object-selection", { lines: corners, useVertexAlpha: false }, scene);
   marker.billboardMode = Mesh.BILLBOARDMODE_ALL;
   marker.isPickable = false;
-  marker.renderingGroupId = 1;
+  marker.renderingGroupId = SELECTION_RENDERING_GROUP;
   marker.setEnabled(false);
   let selectionPoint: Vector3 | undefined;
   const observer = scene.onBeforeRenderObservable.add(() => {

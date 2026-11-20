@@ -8,7 +8,7 @@ import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
 import fixtures from "./fixtures/twin-network-assets.json";
 import { fetchDigitalTwinAssets } from "../apps/geolibre-desktop/src/lib/digital-twin-assets";
 import { createTwinCamera } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
-import { conductorPaths, networkPoint, selectTwinNetworkAssets } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-geometry";
+import { conductorPaths, networkPoint, selectTwinNetworkAssets, surveyNeighborhood } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-geometry";
 import { createNetworkLayer } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-layer";
 import { assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, setSceneOffset } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/object-position";
 
@@ -82,6 +82,22 @@ test("attached conductors keep interior curve points when the path reaches both 
   } finally { f.dispose(); }
 });
 
+test("the survey opening frames its supported spans and uses imported pole elevations", async () => {
+  const f = await fixture();
+  try {
+    const center = { longitude: -105.25, latitude: 39.75, elevation: 1730 };
+    assert.equal(surveyNeighborhood(f.assets, "golden-lidar", center), undefined);
+    const associated = f.assets.map(asset => ({ ...asset, sourceRef: "point-cloud:golden-lidar:version:asset" }));
+    const frame = surveyNeighborhood(associated, "golden-lidar", center);
+    assert.ok(frame);
+    assert.equal(frame.elevation, 1700);
+    for (const pole of f.assets.filter(asset => asset.kind === "power_pole")) {
+      assert.ok(frame.bounds.west < pole.base.lon && pole.base.lon < frame.bounds.east);
+      assert.ok(frame.bounds.south < pole.base.lat && pole.base.lat < frame.bounds.north);
+    }
+  } finally { f.dispose(); }
+});
+
 test("picking selects a specific conductor and position edits move and restore its own geometry", async () => {
   const f = await fixture();
   try {
@@ -122,6 +138,8 @@ test("unchanged polls reuse resources; origin rebase preserves geography; replac
   try {
     f.layer.setAssets(f.assets);
     const original = f.scene.getMeshByName("network-conductors");
+    const activeMeshes = f.scene.meshes.length;
+    const activeGeometries = f.scene.geometries.length;
     f.layer.setAssets(structuredClone(f.assets));
     assert.equal(f.scene.getMeshByName("network-conductors"), original);
     for (let i = 0; i < 10; i++) {
@@ -133,10 +151,11 @@ test("unchanged polls reuse resources; origin rebase preserves geography; replac
       const coordinate = f.navigation.getFrame().toCoordinate(base);
       assert.ok(Math.abs(coordinate.longitude - pole.base.lon) < 1e-8);
       assert.ok(Math.abs(coordinate.elevation! - pole.base.elevationM) < 1e-5);
-      assert.equal(f.scene.meshes.length, 5);
-      assert.equal(f.scene.geometries.length, 3);
+      assert.equal(f.scene.meshes.length, activeMeshes);
+      assert.equal(f.scene.geometries.length, activeGeometries);
       f.layer.setAssets([]);
-      assert.equal(f.scene.meshes.length, 2);
+      assert.deepEqual(f.scene.meshes.map(mesh => mesh.name).sort(),
+        ["network-pole-head-template", "network-pole-template", "network-tree-envelope-template"]);
       f.layer.setAssets(f.assets);
     }
     f.layer.dispose();
@@ -176,6 +195,7 @@ test("segmented trees use only measured WGS84/elevation envelopes and shared geo
     const second = f.scene.getMeshByName("network-tree:second-tree")!;
     assert.equal(mesh.geometry, second.geometry, "instances must share native envelope geometry");
     assert.equal(mesh.material, second.material);
+    assert.equal(mesh.material?.wireframe, false);
     assert.deepEqual(mesh.metadata, { assetId: tree.assetId, regionId: tree.regionId, kind: "tree", sourceRef: tree.sourceRef,
       representation: "measured-envelope", segmentation: tree.segmentation });
     const assertBounds = () => {

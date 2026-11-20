@@ -8,7 +8,7 @@ import { createTwinCamera } from "./camera";
 import { createReferenceGrid, tokenColor } from "./reference-grid";
 import { createPointCloudLayer } from "./point-cloud/point-cloud-layer";
 import { createNetworkLayer } from "./assets/network-layer";
-import { EMPTY_NETWORK_ASSETS } from "./assets/network-geometry";
+import { EMPTY_NETWORK_ASSETS, surveyNeighborhood } from "./assets/network-geometry";
 import { createTwinSky } from "./sky";
 import type { TwinCoordinate, TwinSceneProps } from "./types";
 import { createImageryLayer } from "./imagery/imagery-layer";
@@ -43,6 +43,8 @@ export function TwinScene({
   surveyVisibilityRef.current = surveyVisibility;
   const initialFrame = useRef({ regionId, used: false });
   const publishedSurvey = useRef<{ dataset: NonNullable<TwinSceneProps["pointCloudDataset"]>; center: TwinCoordinate } | null>(null);
+  const surveyNetwork = useRef({ assets: networkAssets, phase: assetPhase });
+  surveyNetwork.current = { assets: networkAssets, phase: assetPhase };
   const interactionOptions = useRef({
     offsets: objectOffsets, selection: selectedObject, moving: moveSelectedObject,
     visibility: surveyVisibility, onObjectSelect, onObjectMove, onObjectMoveCancel,
@@ -77,10 +79,12 @@ export function TwinScene({
     const runtime = runtimeRef.current;
     const onFrame = callbacks.current.onInitialSurveyFrame;
     if (!runtime?.active || !survey || !onFrame || !surveyVisibilityRef.current.pointCloud
-      || initialFrame.current.used || survey.dataset.regionId !== initialFrame.current.regionId) return;
+      || initialFrame.current.used || survey.dataset.regionId !== initialFrame.current.regionId
+      || surveyNetwork.current.phase === "loading") return;
     initialFrame.current.used = true;
     const [west, south, east, north] = survey.dataset.bounds;
-    runtime.navigation.controller.focusBounds({ west, south, east, north }, survey.center.elevation);
+    const neighborhood = surveyNeighborhood(surveyNetwork.current.assets, survey.dataset.datasetId, survey.center);
+    runtime.navigation.controller.focusBounds(neighborhood?.bounds ?? { west, south, east, north }, neighborhood?.elevation ?? survey.center.elevation);
     onFrame();
   }
 
@@ -150,7 +154,10 @@ export function TwinScene({
           framePublishedSurvey();
         }
       }
-      const sky = createTwinSky(scene, navigation.camera);
+      const sky = createTwinSky(scene, navigation.camera, () => {
+        const runtime = runtimeRef.current;
+        return !runtime?.pointCloudVisible || runtime.imageryVisible;
+      });
       const grid = createReferenceGrid(scene, navigation.camera);
       const network = createNetworkLayer(scene, navigation);
       const objectInteractions = createObjectInteractions(canvas, scene, navigation, network,
@@ -265,7 +272,8 @@ export function TwinScene({
 
   useEffect(() => {
     runtimeRef.current?.network.setAssets(networkAssets);
-  }, [networkAssets]);
+    framePublishedSurvey();
+  }, [networkAssets, assetPhase]);
 
   useEffect(() => {
     const runtime = runtimeRef.current;
@@ -468,7 +476,7 @@ export function TwinScene({
     if (canvasRef.current) runtimeRef.current?.grid.updateTheme(canvasRef.current);
     runtimeRef.current?.physics?.updateTheme();
     if (canvasRef.current) runtimeRef.current?.network.setColors(
-      tokenColor(canvasRef.current, "--primary"), tokenColor(canvasRef.current, "--chart-1"), tokenColor(canvasRef.current, "--chart-2"),
+      tokenColor(canvasRef.current, "--dt-survey-pole"), tokenColor(canvasRef.current, "--dt-survey-conductor"), tokenColor(canvasRef.current, "--dt-survey-tree"),
     );
     if (canvasRef.current) runtimeRef.current?.objectInteractions.setColor(tokenColor(canvasRef.current, "--primary"));
   }, [theme]);

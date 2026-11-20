@@ -47,6 +47,9 @@
     --map-callout: 0 0% 100%;
     --map-callout-foreground: 0 0% 0%;
     --chart-1: 330 81% 46%;
+    --dt-survey-pole: 211 92% 44%;
+    --dt-survey-conductor: 29 94% 42%;
+    --dt-survey-tree: 153 60% 36%;
     --dt-status-ok-surface: 142 70% 96%;
     --dt-status-ok-border: 142 46% 76%;
     --dt-status-ok-text: 145 72% 25%;
@@ -98,6 +101,9 @@
     --map-callout: 0 0% 100%;
     --map-callout-foreground: 0 0% 0%;
     --chart-1: 330 81% 56%;
+    --dt-survey-pole: 204 92% 65%;
+    --dt-survey-conductor: 39 100% 60%;
+    --dt-survey-tree: 153 60% 57%;
     --dt-status-ok-surface: 150 42% 13%;
     --dt-status-ok-border: 147 45% 28%;
     --dt-status-ok-text: 142 63% 70%;
