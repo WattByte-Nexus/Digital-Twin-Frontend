@@ -4,9 +4,9 @@ The digital twin uses Babylon for its viewport, satellite imagery, terrain, inde
 
 ## Live navigation
 
-On wide screens the map controls share a row with the application tools. Use the bookmark below zoom for **Camera tools** or right-click the ground for location actions. Right-drag still orbits. **Ground view** switches to a low-angle 3D perspective. Pan with arrows and rotate with Shift and arrows. A named view stores the target, projection, angles and radius in browser storage for the organization and region. Restoring it keeps the current data and visualization settings.
+On wide screens the map controls share a row with the application tools. On the left side of the map, the arrow follows north as you orbit. Select it to face north. Below it are zoom, region reset and the bookmark for **Camera tools**. Right-click the ground for location actions. Right-drag still orbits. **Ground view** switches to a low-angle 3D perspective. Pan with arrows and rotate with Shift and arrows. A named view stores the target, projection, angles and radius in browser storage for the organization and region. Restoring it keeps the current data and visualization settings.
 
-Choose **Widgets** to hide or show the zoom buttons, camera tools, region reset, survey legend, weather, physics, monitoring, risk review and gap labels individually. Choices stay in this browser. **Restore all widgets** clears them. Hiding a widget leaves the underlying data and scene layers unchanged.
+Choose **Widgets** to hide or show the compass, zoom buttons, camera tools, region reset, survey legend, weather, physics, monitoring, risk review and gap labels individually. Choices stay in this browser. **Restore all widgets** clears them. Hiding a widget leaves the underlying data and scene layers unchanged.
 
 Press **F** to hide workspace controls and **Esc** to return. **Download scene PNG** captures the rendered scene, map labels and attribution. HTML controls and inspector labels stay out of the capture.
 
@@ -69,7 +69,7 @@ Use the existing public `VITE_MAPBOX_ACCESS_TOKEN` configuration, or the runtime
 
 The top toolbar’s Surface menu switches between Satellite imagery, Map (vector-painted streets and labels), and No basemap. It also exposes retry and configuration help when needed. Both styles use the same bounded Babylon tile pipeline; switching preserves the camera and canvas. Street-map content uses Mapbox Streets v8 vector data through zoom 16; closer views crop the parent geometry into overzoomed tiles through zoom 22. Without a configured token, camera navigation and the reference grid remain available. A missing backend does not block the development viewport. If a region has no bounds, the initial view is the existing Golden-area viewing location; this does not create a region or fabricate Engine data.
 
-The Mapbox logo and attribution links appear below the map viewport while a basemap is enabled. Maxar attribution applies only to satellite imagery. Satellite imagery remains the same in light/dark UI themes; vector map paint and menus follow the active theme.
+The Mapbox logo and attribution links sit over the bottom right corner of the map while a basemap is enabled. Maxar attribution applies only to satellite imagery. Satellite imagery remains the same in light/dark UI themes; vector map paint and menus follow the active theme.
 
 ## Coordinate model
 

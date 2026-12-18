@@ -1,5 +1,5 @@
 import { imageryTile, setImageryToken } from "./twin-raster-fixture";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import fixtures from "../tests/fixtures/digital-twin-engine.api-fixtures.json";
 import { pointToTileFraction } from "@mapbox/tilebelt";
 import referenceFixture from "../tests/fixtures/twin-reference-tile.json";
@@ -266,6 +266,82 @@ test("imagery configuration and provider failures recover without replacing the 
   await expect(canvas).toHaveAttribute("data-imagery-identity", "original");
 });
 
+test("live map controls and provider credits fit desktop, tablet and phone layouts", async ({ page }) => {
+  await installNativeEngine(page);
+  const satellite = await imageryTile(page);
+  await page.route("https://api.mapbox.com/v4/mapbox.satellite/**", route => route.fulfill({ contentType: "image/png", body: satellite }));
+  await page.route("**/api/v1/regions/*/assets", route => route.fulfill({ json: networkFixture }));
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  await setImageryToken(page, "imagery-test");
+  const toolbar = page.getByRole("navigation", { name: "Map controls" });
+  const attribution = page.getByRole("group", { name: "Map attribution" });
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const bounds = async (locator: Locator) => {
+    await expect(locator).toBeInViewport({ ratio: 1 });
+    return (await locator.boundingBox())!;
+  };
+  await expect(button("Open live physics calculations")).toBeVisible();
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  for (const [width, height] of [[1440, 900], [900, 700], [430, 932], [390, 844], [360, 740]]) {
+    await page.setViewportSize({ width, height });
+    await expect(toolbar).toBeInViewport({ ratio: 1 });
+    await expect.poll(() => toolbar.evaluate(element => element.scrollWidth - element.clientWidth)).toBe(0);
+    for (const name of ["Map surface", "Map layers", "Scene objects", "Widgets", "3D view", "Plan view", "Collapse map controls"]) {
+      await expect(toolbar.getByRole("button", { name, exact: true })).toBeInViewport({ ratio: 1 });
+    }
+    const widgets = await bounds(button("Widgets"));
+    const threeD = await bounds(button("3D view"));
+    const plan = await bounds(button("Plan view"));
+    expect(threeD.x).toBeGreaterThanOrEqual(widgets.x + widgets.width);
+    expect(plan.x).toBeCloseTo(threeD.x + threeD.width, 0);
+    expect(threeD.y).toBe(widgets.y);
+    expect(plan.y).toBe(widgets.y);
+
+    const canvas = await bounds(page.getByTestId("twin-scene"));
+    const right = canvas.x + canvas.width;
+    const bottom = canvas.y + canvas.height;
+    expect(bottom).toBeCloseTo(height, 0);
+    const weather = await bounds(button("Open weather settings"));
+    expect(weather).toMatchObject({ width: 44, height: 44 });
+    const inset = right - weather.x - weather.width;
+    expect(inset).toBeGreaterThanOrEqual(0);
+    expect(inset).toBeLessThanOrEqual(24);
+    expect(weather.y - canvas.y).toBeCloseTo(inset, 0);
+    const north = await bounds(button("Reset north"));
+    expect(north.x - canvas.x).toBeCloseTo(inset, 0);
+    expect(north.y).toBeCloseTo(weather.y, 0);
+    let previousBottom = canvas.y;
+    for (const name of ["Reset north", "Zoom in", "Zoom out", "Zoom to selected region", "Camera tools and saved views"]) {
+      const control = await bounds(button(name));
+      expect(control, name).toMatchObject({ x: north.x, width: 44, height: 44 });
+      expect(control.y, name).toBeGreaterThanOrEqual(previousBottom);
+      previousBottom = control.y + control.height;
+    }
+
+    for (const name of ["Mapbox", "© Mapbox", "© OpenStreetMap", "© Maxar", "Improve this map", "AWS Terrain Tiles"]) {
+      await expect(attribution.getByRole("link", { name, exact: true })).toBeInViewport({ ratio: 1 });
+    }
+    const credits = await bounds(attribution);
+    expect(credits.x).toBeGreaterThanOrEqual(canvas.x);
+    expect(credits.x + credits.width).toBeCloseTo(right, 0);
+    expect(credits.y + credits.height).toBeCloseTo(bottom, 0);
+    if (width >= 900) expect(credits.width).toBeLessThan(canvas.width);
+    expect(credits.height).toBeLessThanOrEqual(width < 512 ? 48 : 28);
+    const overlays = [
+      credits,
+      await bounds(page.getByRole("complementary", { name: "Survey scene key" })),
+      await bounds(page.getByRole("button", { name: /^Monitoring status:/ })),
+      await bounds(button("Open live physics calculations")),
+    ];
+    for (const [index, a] of overlays.entries()) {
+      for (const b of overlays.slice(index + 1)) {
+        const overlaps = a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
+        expect(overlaps, `Map overlays overlap at ${width}px: ${JSON.stringify([a, b])}`).toBe(false);
+      }
+    }
+  }
+});
+
 test("Surface toolbar switches satellite and map without moving or replacing the camera", async ({ page }) => {
   await installNativeEngine(page);
   const satellite = await imageryTile(page, "#ff0000");
@@ -285,9 +361,6 @@ test("Surface toolbar switches satellite and map without moving or replacing the
   await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
   const attribution = page.getByRole("group", { name: "Map attribution" });
   await expect(attribution.getByRole("link", { name: "© Maxar", exact: true })).toBeVisible();
-  const canvasBounds = (await canvas.boundingBox())!;
-  const attributionBounds = (await attribution.boundingBox())!;
-  expect(attributionBounds.y).toBeGreaterThanOrEqual(canvasBounds.y + canvasBounds.height);
   await canvas.evaluate(element => { element.dataset.basemapIdentity = "original"; });
   const camera = await canvas.getAttribute("data-camera-state");
   await surface.click();
@@ -378,15 +451,9 @@ test("map reset works without region bounds and preserves plan view", async ({ p
   await page.goto(`/regions/${fixtures.region.region_id}/live`);
   const canvas = page.getByTestId("twin-scene");
   const reset = page.getByRole("button", { name: "Reset map view", exact: true });
-  const weather = page.getByRole("button", { name: "Open weather settings", exact: true });
   await expect(reset).toBeEnabled();
-  await expect(weather).toBeVisible();
-  const weatherBox = (await weather.boundingBox())!;
-  const resetBox = (await reset.boundingBox())!;
-  expect(resetBox.x).toBeCloseTo(weatherBox.x, 0);
-  expect(resetBox.width).toBe(weatherBox.width);
-  expect(resetBox.height).toBe(weatherBox.height);
-  expect(resetBox.y).toBeGreaterThan(weatherBox.y + weatherBox.height);
+  const north = page.getByRole("button", { name: "Reset north", exact: true });
+  expect(await reset.boundingBox()).toMatchObject({ x: (await north.boundingBox())!.x, width: 44, height: 44 });
   const state = () => canvas.evaluate(element => JSON.parse(element.dataset.cameraState!));
   await reset.click();
   await expect.poll(async () => (await state()).radius).toBe(1000);
@@ -550,19 +617,30 @@ test("Babylon viewport restores map gestures without requesting unpublished poin
   const initial = await state();
   await page.getByRole("button", { name: "Zoom in", exact: true }).click();
   await expect.poll(async () => (await state()).radius).toBeLessThan(initial.radius);
+  const north = page.getByRole("button", { name: "Reset north", exact: true });
+  const rotation = () => north.locator("svg").evaluate(icon => getComputedStyle(icon).transform);
+  const northUp = await rotation();
   await canvas.focus();
   await page.keyboard.press("Shift+ArrowRight");
   await expect.poll(async () => (await state()).bearing).not.toBe(initial.bearing);
-  await page.getByRole("button", { name: "Reset north", exact: true }).click();
+  await expect.poll(rotation).not.toBe(northUp);
+  await north.click();
   await expect.poll(async () => Math.abs((await state()).bearing + Math.PI / 2)).toBeLessThan(0.001);
-  await page.getByRole("button", { name: "Plan view", exact: true }).click();
+  await expect.poll(rotation).toBe(northUp);
+  const plan = page.getByRole("button", { name: "Plan view", exact: true });
+  const threeD = page.getByRole("button", { name: "3D view", exact: true });
+  await plan.click();
   await expect.poll(async () => (await state()).mode).toBe("plan");
+  await expect(plan).toHaveAttribute("aria-pressed", "true");
+  await expect(threeD).toHaveAttribute("aria-pressed", "false");
   const beforePan = JSON.stringify((await state()).target);
   await canvas.focus();
   await page.keyboard.press("ArrowRight");
   await expect.poll(async () => JSON.stringify((await state()).target)).not.toBe(beforePan);
-  await page.getByRole("button", { name: "3D view", exact: true }).click();
+  await threeD.click();
   await expect.poll(async () => (await state()).mode).toBe("3d");
+  await expect(threeD).toHaveAttribute("aria-pressed", "true");
+  await expect(plan).toHaveAttribute("aria-pressed", "false");
   const rectangle = await canvas.boundingBox();
   if (!rectangle) throw new Error("The scene has no visible layout.");
   const x = rectangle.x + rectangle.width / 2;

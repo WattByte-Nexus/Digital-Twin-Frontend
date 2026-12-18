@@ -271,11 +271,11 @@ export function DigitalTwinTopbar({
           aria-label="Map controls"
           className={cn(
             themeClassName,
-            "flex w-full min-w-0 shrink-0 items-center border-b border-separator bg-card text-card-foreground shadow-none",
+            "@container/mapbar flex w-full min-w-0 shrink-0 items-center border-b border-separator bg-card text-card-foreground shadow-none",
             "@[65rem]/chrome:h-16 @[65rem]/chrome:flex-1 @[65rem]/chrome:border-0 @[65rem]/chrome:px-0",
             isMapToolbarCollapsed
               ? "h-8 justify-end px-3"
-              : "h-12 overflow-x-auto px-4"
+              : "h-12 overflow-x-auto px-1 sm:px-3"
           )}
         >
           {isMapToolbarCollapsed ? (

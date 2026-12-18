@@ -1,5 +1,5 @@
 import {
-  Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
+  MapToolButton, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
   DropdownMenuCheckboxItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from "@geolibre/ui";
 import { Grid2X2, Image, LoaderCircle, Map, RotateCw, Satellite } from "lucide-react";
@@ -28,12 +28,9 @@ export function TwinImageryControls({ terrainEnabled, terrainStatus, onTerrainCh
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button
-          variant="ghost" size="sm" className="min-h-11 shrink-0 motion-safe:active:scale-[0.97]"
-          aria-label="Map surface" data-testid="imagery-status" data-phase={phase}
-        >
-          <Image aria-hidden="true" className="size-4" /> Surface
-        </Button>
+        <MapToolButton theme={theme} aria-label="Map surface" data-testid="imagery-status" data-phase={phase}>
+          <Image aria-hidden="true" /><span className="hidden @[42rem]/mapbar:inline">Surface</span>
+        </MapToolButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className={`${theme === "dark" ? "dark" : "theme-light"} surface-glass-overlay min-w-[max(16rem,var(--radix-dropdown-menu-trigger-width))] rounded-xl p-1.5 motion-reduce:animate-none`}>
         <DropdownMenuLabel>Map surface</DropdownMenuLabel>
@@ -77,9 +74,9 @@ export function TwinImageryControls({ terrainEnabled, terrainStatus, onTerrainCh
 }
 
 export function TwinImageryAttribution({ source, terrainEnabled = false }: { source: ImagerySource; terrainEnabled?: boolean }) {
-  const linkClassName = "relative inline-flex items-center rounded-sm py-1 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring after:absolute after:inset-x-0 after:top-1/2 after:h-11 after:-translate-y-1/2";
+  const linkClassName = "relative inline-flex items-center rounded-sm underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring after:absolute after:inset-x-0 after:bottom-0 after:h-9 @max-[32rem]/scene:after:h-full";
   return (
-    <div role="group" aria-label="Map attribution" className="flex shrink-0 flex-wrap items-center justify-end gap-x-2 bg-background px-4 text-xs text-foreground">
+    <div role="group" aria-label="Map attribution" className="pointer-events-auto surface-glass-subtle flex w-fit max-w-full flex-wrap items-center justify-end gap-x-2 rounded-tl-md px-2 py-0.5 text-[0.6875rem] leading-5 text-foreground">
       <a href="https://www.mapbox.com/" target="_blank" rel="noopener noreferrer" className={linkClassName}>
         <img src={mapboxLogo} width={81} height={20} alt="Mapbox" />
       </a>

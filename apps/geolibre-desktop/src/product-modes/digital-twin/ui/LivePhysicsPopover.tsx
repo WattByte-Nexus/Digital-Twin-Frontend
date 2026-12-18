@@ -23,18 +23,18 @@ export function LivePhysicsPopover({ lines, weatherVersion, theme, onOpenAsset }
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button variant="secondary" className={`${themeClass} glass-surface min-h-11 gap-2 tabular-nums`} aria-label="Open live physics calculations">
+        <Button variant="ghost" size="sm" className={`${themeClass} surface-glass-overlay relative h-9 gap-1.5 rounded-lg tabular-nums after:absolute after:inset-x-0 after:-inset-y-1 motion-safe:active:scale-[0.97]`} aria-label="Open live physics calculations">
           <Activity aria-hidden="true" className="size-4" />
           Physics
           <span className="text-muted-foreground">{pending ? `${pending} updating` : `${completed.length}/${lines.length} spans`}</span>
-          {completed.length > 0 && <Badge variant="outline">{maxDisplacement.toFixed(3)} m max</Badge>}
+          {completed.length > 0 && <Badge variant="outline" className="@max-[46rem]/scene:hidden">{maxDisplacement.toFixed(3)} m max</Badge>}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" side="top" className={`${themeClass} surface-glass-overlay w-96 max-w-[calc(100vw-2rem)] min-w-[var(--radix-popover-trigger-width)] p-0`}>
         <PopoverHeader className="space-y-1 p-4">
           <PopoverTitle>Live conductor physics</PopoverTitle>
           <PopoverDescription>Wind-driven displacement · refreshes every 10 seconds</PopoverDescription>
-          <p className="text-xs text-muted-foreground">{pending > 0 ? `${pending} spans awaiting current inputs. ` : ""}{failed > 0 ? `${failed} calculations failed. ` : ""}Includes the displayed conductor network.</p>
+          <p className="text-xs text-muted-foreground">{pending > 0 ? `${pending} spans awaiting current inputs. ` : ""}{failed > 0 ? `${failed} calculations failed. ` : ""}{completed.length > 0 && `Maximum displacement ${maxDisplacement.toFixed(3)} m. `}Includes the displayed conductor network.</p>
         </PopoverHeader>
         <ScrollArea className="max-h-80 overflow-auto">
           <Table>

@@ -1,5 +1,5 @@
 import {
-  Button, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel,
+  MapToolButton, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel,
   DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
   surfaceThemeClassName, type SurfaceTheme,
 } from "@geolibre/ui";
@@ -24,12 +24,12 @@ export function TwinVisualizationControls({ mode, onModeChange, raw, onRawChange
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button type="button" variant="secondary" size="sm" className="group min-h-11 shrink-0 motion-safe:active:scale-[0.97]"
+        <MapToolButton theme={theme} className="group"
           aria-label={`Visualization mode, ${name}${scanVisible && raw ? ", raw points" : ""}`}>
-          <Icon aria-hidden="true" className="size-4" />{name}
-          {scanVisible && raw && <ScanLine aria-hidden="true" className="size-4" />}
-          <ChevronDown aria-hidden="true" className="size-3.5 text-muted-foreground motion-safe:transition-transform motion-safe:duration-150 group-data-[state=open]:rotate-180" />
-        </Button>
+          <Icon aria-hidden="true" /><span className="hidden @[31rem]/mapbar:inline">{name}</span>
+          {scanVisible && raw && <ScanLine aria-hidden="true" className="hidden @[31rem]/mapbar:block" />}
+          <ChevronDown aria-hidden="true" className="hidden text-muted-foreground @[31rem]/mapbar:block motion-safe:transition-transform motion-safe:duration-150 group-aria-expanded:rotate-180" />
+        </MapToolButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="start" className={`${surfaceThemeClassName(theme)} surface-glass-overlay w-56 min-w-(--radix-dropdown-menu-trigger-width) rounded-xl p-1.5 motion-safe:ease-out motion-safe:data-[state=open]:duration-200 motion-safe:data-[state=closed]:duration-150 motion-reduce:animate-none`}>
         <DropdownMenuLabel>Visualization mode</DropdownMenuLabel>
