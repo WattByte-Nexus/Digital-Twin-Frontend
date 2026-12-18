@@ -11,6 +11,7 @@ import "@babylonjs/core/Meshes/instancedMesh";
 import { Scene } from "@babylonjs/core/scene";
 import { createTwinCamera, TwinLocalFrame } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
 import { createGroundShadows } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/ground-shadows";
+import { DEFAULT_WEATHER_SETTINGS } from "../packages/ui/src/components/weather/types";
 import { createTwinSky } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/sky";
 import { createBuildingGeometry, createBuildingTile } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/reference/buildings";
 import { referenceTileFeatures, type ReferenceFeature } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/reference/vector-data";
@@ -68,10 +69,14 @@ test("the lit horizon fades distant ground while Plan and isolated surveys keep 
   let visible = true;
   const { camera } = navigation;
   camera.mode = Camera.PERSPECTIVE_CAMERA;
-  const sky = createTwinSky(scene, camera, () => visible, () => undefined, navigation.controller.getCenter, { style: {} } as HTMLElement);
+  const grade = { style: {} } as HTMLElement;
+  const weather = { ...DEFAULT_WEATHER_SETTINGS, mode: "auto" as const };
+  const sky = createTwinSky(scene, camera, () => visible, () => weather, navigation.controller.getCenter, grade);
   try {
     assert.ok(scene.getLightByName("sky-fill")!.intensity > 0);
-    assert.ok(scene.fogEnabled && scene.fogStart > camera.radius && scene.fogEnd > scene.fogStart);
+    assert.equal(grade.style.opacity, "0");
+    assert.ok(scene.getLightByName("terrain-sun")!.intensity > 0);
+    assert.ok(scene.fogEnabled && scene.fogStart >= 4 * camera.radius && scene.fogStart >= 600 && scene.fogEnd > scene.fogStart);
     assert.equal(scene.getMeshByName("twin-sky")!.applyFog, false);
     camera.mode = Camera.ORTHOGRAPHIC_CAMERA;
     scene.onBeforeRenderObservable.notifyObservers(scene);
@@ -137,9 +142,8 @@ test("overzoom children clip shared buildings without interior walls and dispose
     assert.equal(mesh.isPickable, false);
     assert.equal(mesh.getTotalIndices() / 3, 6, "two walls and a quarter roof");
     const original = mesh.getVerticesData(VertexBuffer.PositionKind)!;
-    assert.equal(mesh.renderingGroupId, 1);
-    resource.update(true, frame, settings, "engineering");
-    assert.equal(mesh.renderingGroupId, 0);
+    assert.equal(mesh.renderingGroupId, 0, "a ridge must occlude buildings beyond it");
+    resource.update(true, frame, settings);
     assert.equal(mesh.getVerticesData(VertexBuffer.PositionKind), original);
     resource.update(true, new TwinLocalFrame({ ...frame.origin, elevation: 1500, longitude: 0.01 }), settings);
     assert.notEqual(mesh.getVerticesData(VertexBuffer.PositionKind)![0], original[0]);

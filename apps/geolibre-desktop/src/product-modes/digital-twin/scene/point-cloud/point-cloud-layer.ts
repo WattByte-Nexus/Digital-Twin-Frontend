@@ -35,7 +35,6 @@ export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeo
   let manifest: AbortController | undefined;
   let frame = navigation.getFrame();
   let lastView = -1, lastProjection = -1, lastHeight = -1;
-  let refineAt = 0;
   let statusKey = "";
   let projecting = 0;
   let offset = IMPORTED_POSITION;
@@ -141,7 +140,7 @@ export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeo
       while (!disposed && !controller.signal.aborted && targetFrame !== navigation.getFrame()) {
         targetFrame = navigation.getFrame(); data = await processor.project(source,targetFrame.origin);
       }
-      if (disposed || controller.signal.aborted || pending.get(tile) !== controller || (!wanted.has(tile) && !refineAt)) { if (!disposed) processor.remove(source); return; }
+      if (disposed || controller.signal.aborted || pending.get(tile) !== controller || !wanted.has(tile)) { if (!disposed) processor.remove(source); return; }
       const mesh = new Mesh(`survey-points:${tile.id}`, scene);
       mesh.renderingGroupId = SURVEY_RENDERING_GROUP;
       mesh.material = material;
@@ -170,10 +169,7 @@ export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeo
     }
     if (rebaseNeeded && !projecting) void rebase();
     if (projecting) { publish(); return; }
-    const now = performance.now();
-    if (!dirty && !changed && (!refineAt || now < refineAt)) return;
-    if (changed && lastView !== -1 && residents.size) refineAt = now + 140;
-    if (now >= refineAt) refineAt = 0;
+    if (!dirty && !changed) return;
     lastView = view.updateFlag;
     lastProjection = projection.updateFlag;
     lastHeight = height;
@@ -191,19 +187,15 @@ export function createPointCloudLayer(scene: Scene, navigation: ReturnType<typeo
     const inView = (tile: PointTile) => { const s = sphere(tile); return planes.every(plane => plane.dotCoordinate(s.center) >= -s.radius); };
     material.setFloat("renderHeight", height);
     material.setFloat("pixelRatio", 1 / camera.getEngine().getHardwareScalingLevel());
-    material.setFloat("maxDiameter", refineAt ? 4 : 6);
     const resolution = (tile: PointTile) => camera.mode === Camera.ORTHOGRAPHIC_CAMERA
       ? Math.max(1e-6, ((camera.orthoTop ?? 1) - (camera.orthoBottom ?? -1)) / height)
       : 2 * Math.max(1, Vector3.Distance(camera.position, sphere(tile).center) - sphere(tile).radius) * Math.tan(camera.fov / 2) / height;
-    // Coarsen only onto ready parents. A missing or failed parent must
-    // never hide its already loaded children during a pan.
-    const score = (tile: PointTile) => tile.error / resolution(tile);
-    const coarse = refineAt ? selectPointTiles(root, inView, tile => score(tile) / 3, 160_000) : null;
-    frontier = new Set(coarse && coarse.every(tile => !tile.children.length || residents.has(tile))
-      ? coarse : selectPointTiles(root, inView, score));
+    // Keep the same screen-space detail while navigating. Covering parents
+    // stay visible only until the requested children are ready.
+    frontier = new Set(selectPointTiles(root, inView, tile => tile.error / resolution(tile)));
     wanted = new Set();
     for (const selected of frontier) for (let tile: PointTile | undefined = selected; tile; tile = tile.parent) if (tile.url) wanted.add(tile);
-    for (const [tile, controller] of pending) if (!wanted.has(tile) && !(refineAt && inView(tile))) { controller.abort(); pending.delete(tile); const source = processing.get(tile); if (source !== undefined) { processor.remove(source); processing.delete(tile); } }
+    for (const [tile, controller] of pending) if (!wanted.has(tile)) { controller.abort(); pending.delete(tile); const source = processing.get(tile); if (source !== undefined) { processor.remove(source); processing.delete(tile); } }
     // The metadata is bounded independently; only retain projected spheres for this view.
     if (spheres.size > 1024) spheres.clear();
     const drawn = new Set(coveringTiles(root, frontier, tile => residents.has(tile)));

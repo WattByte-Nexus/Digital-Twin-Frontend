@@ -13,6 +13,7 @@ import { createPointCloudLayer } from "./point-cloud/point-cloud-layer";
 import { createNetworkLayer } from "./assets/network-layer";
 import { EMPTY_NETWORK_ASSETS, surveyNeighborhood } from "./assets/network-geometry";
 import { createTwinSky } from "./sky";
+import { SURVEY_RENDERING_GROUP } from "./rendering-groups";
 import type { TwinCoordinate, TwinSceneProps } from "./types";
 import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
 import { createImageryLayer, createTiledLayer } from "./imagery/imagery-layer";
@@ -244,9 +245,6 @@ export function TwinScene({
       observer.observe(canvas);
       const redrawEvents = ["pointermove", "pointerleave", "pointerup", "pointercancel", "webglcontextrestored"];
       for (const event of redrawEvents) canvas.addEventListener(event, requestRender);
-      const sunTimer = window.setInterval(() => {
-        if (weatherRef.current?.mode === "auto") requestRender();
-      }, 60_000);
       cleanup = () => {
         runtimeRef.current?.physics?.dispose();
         runtimeRef.current?.terrain?.dispose();
@@ -259,7 +257,6 @@ export function TwinScene({
         currentScene.onBeforeRenderObservable.remove(imageryObserver);
         runtimeRef.current = null;
         observer.disconnect();
-        window.clearInterval(sunTimer);
         for (const event of redrawEvents) canvas.removeEventListener(event, requestRender);
         reducedMotion.removeEventListener("change", updateMotion);
         canvas.removeEventListener("dblclick", doubleClick);
@@ -600,6 +597,7 @@ export function TwinScene({
 
   useEffect(() => {
     const runtime = runtimeRef.current;
+    runtime?.scene.setRenderingAutoClearDepthStencil(SURVEY_RENDERING_GROUP, visualizationMode !== "realistic" || basemap === "none");
     runtime?.imagery?.setSurveyContext(runtime.pointCloudVisible, visualizationMode, theme === "dark");
     runtime?.network.setShadowsVisible(basemap !== "none" && visualizationMode !== "engineering");
   }, [visualizationMode, theme, imagerySource, terrainEnabled, basemap, surveyGround]);
