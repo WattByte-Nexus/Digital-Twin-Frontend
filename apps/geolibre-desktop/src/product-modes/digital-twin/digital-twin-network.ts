@@ -287,4 +287,3 @@ export function buildDigitalTwinPowerLineNetwork(
   }
   return { conductors, poles, survey };
 }
-

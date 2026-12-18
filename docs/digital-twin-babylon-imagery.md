@@ -6,6 +6,8 @@ The digital twin uses Babylon for its viewport, satellite imagery, terrain, inde
 
 On wide screens the map controls share a row with the application tools. Use the bookmark below zoom for **Camera tools** or right-click the ground for location actions. Right-drag still orbits. **Ground view** switches to a low-angle 3D perspective. Pan with arrows and rotate with Shift and arrows. A named view stores the target, projection, angles and radius in browser storage for the organization and region. Restoring it keeps the current data and visualization settings.
 
+Choose **Widgets** to hide or show the zoom buttons, camera tools, region reset, survey legend, weather, physics, monitoring, risk review and gap labels individually. Choices stay in this browser. **Restore all widgets** clears them. Hiding a widget leaves the underlying data and scene layers unchanged.
+
 Press **F** to hide workspace controls and **Esc** to return. **Download scene PNG** captures the rendered scene, map labels and attribution. HTML controls and inspector labels stay out of the capture.
 
 The viewer skips scene draws after camera inertia and point refinement settle. Input, layout, scene updates, streamed tiles and overlay subscriptions request fresh frames. Reference repaints and active physics continue to run. A skipped frame preserves the composited image even though the WebGL drawing buffer is discarded.

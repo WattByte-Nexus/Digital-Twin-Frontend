@@ -904,3 +904,29 @@ test("camera tools save and restore a view, export a PNG and leave focus without
   await canvas.click({ button: "right" });
   await expect(page.getByRole("button", { name: "Center here" })).toBeVisible();
 });
+
+test("Live widgets toggle independently, persist locally and restore without changing the scene", async ({ page }) => {
+  await installSurvey(page, { withAssets: true });
+  await focusSurvey(page);
+  const menu = page.getByRole("button", { name: "Widgets", exact: true });
+  const zoom = page.getByRole("button", { name: "Zoom in", exact: true });
+  const camera = page.getByRole("button", { name: "Camera tools and saved views" });
+  const key = page.getByRole("complementary", { name: "Survey scene key" });
+  await expect(key).toBeVisible();
+  const before = await cameraState(page);
+  await menu.click();
+  await page.getByRole("menuitemcheckbox", { name: "Zoom buttons" }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Survey legend and isolation" }).press("Space");
+  await page.keyboard.press("Escape");
+  await expect(zoom).toBeHidden();
+  await expect(key).toBeHidden();
+  await expect(camera).toBeVisible();
+  expect(await cameraState(page)).toEqual(before);
+  await page.reload();
+  await expect(camera).toBeVisible();
+  await expect(zoom).toBeHidden();
+  await menu.click();
+  await page.getByRole("menuitem", { name: "Restore all widgets" }).click();
+  await expect(zoom).toBeVisible();
+  await expect(key).toBeVisible();
+});

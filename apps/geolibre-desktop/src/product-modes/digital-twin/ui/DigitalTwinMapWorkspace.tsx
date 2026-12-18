@@ -1,4 +1,5 @@
 import { SpanProfile } from "./SpanProfile";
+import { TwinWidgets, useTwinWidgets } from "./TwinWidgets";
 import { TwinViews } from "./TwinViews";
 import { TERRAIN_SOURCE } from "../scene/terrain/terrain";
 import { DataPreviewLegend } from "./data/DataPreviewLegend";
@@ -510,6 +511,7 @@ export function DigitalTwinMapWorkspace({
   } : null, [survey.dataset, includeGroundScan]);
   const activeScanSampling = includeGroundScan && scanSampling?.version === pointCloudDataset?.version ? scanSampling?.statistics : undefined;
   const interactionEnabled = showLiveSceneChrome && activeDestination === "live";
+  const widgets = useTwinWidgets();
   const [focusMode, setFocusMode] = useState(false);
   const focused = interactionEnabled && focusMode;
   const viewsKey = JSON.stringify(["nexus.views", organizationName, activeRegionId]);
@@ -1119,15 +1121,15 @@ export function DigitalTwinMapWorkspace({
       />
       {focused && <Button className="surface-glass absolute top-4 right-4 z-10 h-11" variant="secondary"
         onClick={() => setFocusMode(false)}>Exit focus · Esc</Button>}
-      {interactionEnabled && !focused && sceneController && !sceneError &&
+      {interactionEnabled && !focused && widgets.visible("camera") && sceneController && !sceneError &&
         <TwinViews key={viewsKey} viewport={sceneController} storageKey={viewsKey} theme={activeThemeMode}
           onMode={changeViewMode} onFocus={() => { setWeatherOpen(false); setFocusMode(true); }}
           attribution={[...(basemap !== "none" && imagerySource ? [...imagerySource.attribution,
             ...(terrainEnabled ? TERRAIN_SOURCE.attribution : [])].map(credit => credit.label) : []),
             ...(surveyVisibility.pointCloud && survey.dataset ? [survey.dataset.attribution] : [])].join("  ·  ")} />}
-      {!focused && measurement && sceneController && <TwinGapLabel overlay={sceneController.overlay} measurement={measurement} />}
+      {!focused && widgets.visible("gap") && measurement && sceneController && <TwinGapLabel overlay={sceneController.overlay} measurement={measurement} />}
       <div className="pointer-events-none absolute inset-x-4 bottom-2 z-10 flex flex-wrap items-end gap-2">
-        {!focused && interactionEnabled && (survey.loading || survey.dataset || networkAssets.length > 0) ? (
+        {!focused && interactionEnabled && widgets.visible("key") && (survey.loading || survey.dataset || networkAssets.length > 0) ? (
           <TwinSceneKey visualizationMode={mode} visibility={surveyVisibility} scanStatus={scanStatus} loading={scanLoading} hoveredAsset={hoveredAsset}
             onFullExtent={survey.dataset && surveyCenter ? focusSurvey : undefined}
             isolated={isolated} onToggleIsolation={survey.dataset && !raster && surveyVisibility.pointCloud
@@ -1148,7 +1150,7 @@ export function DigitalTwinMapWorkspace({
 
       {showLiveSceneChrome && !focused && sceneController && !sceneError ? (
         <>
-          {riskReview && baselineReview && (
+          {widgets.visible("risk") && riskReview && baselineReview && (
             <div className="absolute left-1/2 top-4 z-10 -translate-x-1/2">
               <TwinRiskReview review={riskReview} before={baselineReview.spans.length}
                 excluded={preview.excludedTrees} onExclude={excludedTrees => setPreview(current => ({ ...current, excludedTrees }))} radius={inspectionRadius} onRadiusChange={setInspectionRadius}
@@ -1160,7 +1162,7 @@ export function DigitalTwinMapWorkspace({
                 }} />
             </div>
           )}
-          <div className="absolute left-4 top-4 z-10 flex flex-col gap-2">
+          {(!interactionEnabled || widgets.visible("zoom")) && <div className="absolute left-4 top-4 z-10 flex flex-col gap-2">
             <Button
               type="button"
               variant="secondary"
@@ -1183,9 +1185,9 @@ export function DigitalTwinMapWorkspace({
             >
               <Minus aria-hidden="true" className="size-4" strokeWidth={2.5} />
             </Button>
-          </div>
+          </div>}
           <div className={`absolute bottom-16 right-4 z-10 flex flex-col items-end gap-2 ${riskReview ? "max-sm:inset-x-16 max-sm:top-16 max-sm:bottom-auto" : selectedObject || survey.dataset ? "max-sm:inset-x-16 max-sm:top-4 max-sm:bottom-auto" : ""}`}>
-            {interactionEnabled && powerLines.length > 0 && (
+            {interactionEnabled && widgets.visible("physics") && powerLines.length > 0 && (
               <LivePhysicsPopover
                 lines={powerLines}
                 weatherVersion={weatherData.status === "ready" ? weatherData.freshness.observedAt : null}
@@ -1193,19 +1195,19 @@ export function DigitalTwinMapWorkspace({
                 onOpenAsset={assetId => navigateTo("assets", assetId)}
               />
             )}
-            <DigitalTwinMonitoringStatus
+            {(!interactionEnabled || widgets.visible("monitor")) && <DigitalTwinMonitoringStatus
               className={selectedObject || survey.dataset ? "max-sm:[&_[data-slot=badge]>span:last-child]:hidden" : undefined}
               detail={monitoringStatus.detail}
               observedAt={monitoringStatus.observedAt}
-              onOpenWeather={showWeather && interactionEnabled ? () => setWeatherOpen(true) : undefined}
+              onOpenWeather={showWeather && interactionEnabled && widgets.visible("weather") ? () => setWeatherOpen(true) : undefined}
               onOpenDiagnostics={onOpenDiagnostics ? () => requestWorkspaceChange(onOpenDiagnostics) : undefined}
               label={monitoringStatus.label}
               themeMode={activeThemeMode}
               tone={monitoringStatus.tone}
-            />
+            />}
           </div>
 
-          {showWeather && activeDestination === "live" ? (
+          {showWeather && widgets.visible("weather") && activeDestination === "live" ? (
             <WeatherSettingsFloatingPanel
               open={weatherOpen}
               onOpenChange={setWeatherOpen}
@@ -1243,7 +1245,7 @@ export function DigitalTwinMapWorkspace({
               }
             />
           ) : null}
-          <div className="absolute right-4 top-16 z-10">
+          {(!interactionEnabled || widgets.visible("extent")) && <div className="absolute right-4 top-16 z-10">
             <Button
               type="button"
               variant="secondary"
@@ -1255,7 +1257,7 @@ export function DigitalTwinMapWorkspace({
             >
               <Maximize aria-hidden="true" />
             </Button>
-          </div>
+          </div>}
         </>
       ) : null}
 
@@ -1401,6 +1403,7 @@ export function DigitalTwinMapWorkspace({
                       viewMode={viewMode}
                       onViewModeChange={changeViewMode}
                     />
+                    {interactionEnabled && <TwinWidgets theme={activeThemeMode} settings={widgets} />}
                   </div>
                 ) : undefined
               }
