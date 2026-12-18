@@ -1,6 +1,41 @@
 import { expect, test, type Page } from "./test";
 import fixtures from "../tests/fixtures/digital-twin-engine.api-fixtures.json";
 
+/** Follow the visible control and check the exact request sent to the hosted API. */
+async function expectSignIn(page: Page, returnTo: string, name = "Sign in") {
+  const { origin } = new URL(page.url());
+  await page.route("**/api/digital-twin/sign-in*", (route) =>
+    route.fulfill({ status: 200, contentType: "text/plain", body: "Login started" })
+  );
+  const control = page.getByText(name, { exact: true });
+  // Simulate browsers that clean query parameters from links before navigation.
+  await control.evaluate((element) => {
+    if (element instanceof HTMLAnchorElement) element.search = "";
+  });
+  await control.click();
+  await expect(page.getByText("Login started")).toBeVisible();
+  const destination = new URL(page.url());
+  expect(destination.origin).toBe(origin);
+  expect(destination.pathname).toBe("/api/digital-twin/sign-in");
+  expect([...destination.searchParams]).toHaveLength(2);
+  expect(destination.searchParams.get("frontendOrigin")).toBe(origin);
+  expect(destination.searchParams.get("returnTo")).toBe(returnTo);
+  expect(destination.hash).toBe("");
+}
+
+test("signed-out sign-in sends only the current origin and route", async ({
+  page,
+}) => {
+  await page.route("**/api/digital-twin/access", (route) =>
+    route.fulfill({
+      status: 401,
+      json: { detail: "Authentication is required." },
+    })
+  );
+  await page.goto("/admin?private=omit-this#fragment");
+  await expectSignIn(page, "/admin");
+});
+
 /** These response examples are exported from the Engine's current Pydantic models. */
 async function installNativeEngine(page: Page, options: { denyAccess?: boolean; failFirstRun?: boolean } = {}) {
   const scenarios: typeof fixtures.scenario[] = [];

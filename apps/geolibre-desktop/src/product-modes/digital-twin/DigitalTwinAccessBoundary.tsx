@@ -19,6 +19,7 @@ import {
   resolveAuthorizedLocation,
   resolveLandingLocation,
 } from "./access";
+import { SignInForm } from "./SignInForm";
 
 interface AuthorizedRenderContext {
   access: DigitalTwinAccessContext;
@@ -46,23 +47,6 @@ function accessEndpoint(): string {
     import.meta.env.BASE_URL,
     document.baseURI,
   );
-}
-
-function signInLocation(): string {
-  const url = new URL(
-    resolveApplicationUrl(
-      import.meta.env.VITE_DIGITAL_TWIN_SIGN_IN_URL,
-      "api/digital-twin/sign-in",
-      import.meta.env.BASE_URL,
-      document.baseURI,
-    ),
-  );
-  // Return paths contain stable route ids, never labels or cached content. Query
-  // state is omitted at the unauthenticated boundary to avoid forwarding
-  // arbitrary or stale values to the identity provider.
-  url.searchParams.set("returnTo", window.location.pathname);
-  url.searchParams.set("frontendOrigin", window.location.origin);
-  return url.href;
 }
 
 function AccessFrame({ children }: { children: ReactNode }) {
@@ -137,9 +121,9 @@ function FailedAccess({
           </p>
           <div className="mt-4 flex gap-2">
             {unauthenticated ? (
-              <Button asChild>
-                <a href={signInLocation()}>Sign in</a>
-              </Button>
+              <SignInForm returnTo={window.location.pathname}>
+                <Button type="submit">Sign in</Button>
+              </SignInForm>
             ) : null}
             {unavailable ? <Button onClick={onRetry}>Try again</Button> : null}
           </div>
