@@ -106,6 +106,40 @@ function testProcessor(): PointProcessor {
 }
 const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(resolve => setTimeout(resolve,0)); };
 
+test("zooming through a loaded crown keeps its refined points visible on every frame", async () => {
+  const engine = new NullEngine({ renderWidth: 800, renderHeight: 600, textureSize: 512, deterministicLockstep: false, lockstepMaxSteps: 4 });
+  const scene = new Scene(engine);
+  const navigation = createTwinCamera(scene, { resize() {}, setActive() {} });
+  navigation.camera.radius = 100;
+  const originalFetch = globalThis.fetch;
+  const leaf = {
+    boundingVolume: { box: [6378137,0,0,2,0,0,0,2,0,0,0,2] }, geometricError: 0,
+    refine: "REPLACE", content: { uri: "crown.pnts" }, extras: { pointCount: 2 },
+  };
+  const root = { ...leaf, geometricError: 0.5, content: { uri: "parent.pnts" }, children: [leaf] };
+  let requests = 0;
+  globalThis.fetch = async input => {
+    requests++;
+    return String(input).endsWith("tileset.json") ? Response.json({ root }) : new Response(pntsFixture());
+  };
+  const dataset = { tilesetUrl: "https://tiles.test/tileset.json" } as TwinPointCloudDataset;
+  const layer = createPointCloudLayer(scene, navigation, dataset, () => {}, testProcessor());
+  try {
+    layer.update(); await settle(); layer.update(); await settle(); layer.update();
+    const points = scene.meshes.filter(mesh => mesh.name.startsWith("survey-points:"));
+    assert.equal(points.length, 2);
+    const visible = () => points.filter(mesh => mesh.isEnabled()).map(mesh => mesh.name);
+    const refined = visible();
+    assert.deepEqual(refined, ["survey-points:2"]);
+    for (const radius of [95, 90, 85, 80, 75, 70, 65, 60, 55, 50]) {
+      navigation.camera.radius = radius;
+      layer.update();
+      assert.deepEqual(visible(), refined, `density changed at radius ${radius}`);
+    }
+    assert.equal(requests, 3);
+  } finally { layer.dispose(); globalThis.fetch = originalFetch; navigation.dispose(); scene.dispose(); engine.dispose(); }
+});
+
 test("native renderer retries only explicitly, hides, caches, rebases and releases all resources", async () => {
   const engine = new NullEngine({ renderWidth: 800, renderHeight: 600, textureSize: 512, deterministicLockstep: false, lockstepMaxSteps: 4 });
   const scene = new Scene(engine);

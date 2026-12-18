@@ -20,7 +20,6 @@ export function createPointSurface(scene: Scene, dataset: TwinPointCloudDataset)
       uniform float pixelRatio;
       uniform float crownView;
       uniform float minimumSpacing;
-      uniform float maxDiameter;
       uniform mediump float rawPoints;
       uniform float engineering;
       uniform float risk;
@@ -42,7 +41,7 @@ export function createPointSurface(scene: Scene, dataset: TwinPointCloudDataset)
         float pixelsPerMeter = 0.5 * renderHeight * projection[1][1] / max(0.1, gl_Position.w);
         // Soften the catalog floor to retain density differences within crowns.
         float diameter = min(3.0, mix(spacing, max(minimumSpacing, spacing), 0.6) * 2.1);
-        float size = clamp(diameter * pixelsPerMeter, 1.6 * pixelRatio, maxDiameter * pixelRatio);
+        float size = clamp(diameter * pixelsPerMeter, 1.6 * pixelRatio, 6.0 * pixelRatio);
         gl_PointSize = mix(size, min(size, 3.0 * pixelRatio), engineering);
         // Keep distant points round so a subpixel ellipse cannot disappear.
         flattening = crownView * (1.0 - engineering) * smoothstep(2.0, 5.0, size / pixelRatio);
@@ -79,7 +78,7 @@ export function createPointSurface(scene: Scene, dataset: TwinPointCloudDataset)
     attributes: ["position", "color"],
     uniforms: [
       "worldViewProjection", "projection", "renderHeight", "pixelRatio", "crownView",
-      "minimumSpacing", "maxDiameter", "rawPoints", "engineering", "risk",
+      "minimumSpacing", "rawPoints", "engineering", "risk",
     ],
   });
   material.setFloat("crownView", dataset.includeGroundScan ? 0 : 1);
