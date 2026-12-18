@@ -657,6 +657,22 @@ test("direct run URL recovers its record outside the current catalog", async ({ 
   await expect(page.getByRole("heading", { name: "Something went wrong" })).toHaveCount(0);
 });
 
+test("Live opens the assigned region while simulation history is pending", async ({ page }) => {
+  await installNativeEngine(page);
+  let release!: () => void;
+  const history = new Promise<void>(resolve => { release = resolve; });
+  await page.route(/\/api\/v1\/simulation-runs(\?.*)?$/, async route => {
+    await history;
+    await route.fulfill({ json: { items: [], next_cursor: null } });
+  });
+  const assets = page.waitForRequest(request =>
+    new URL(request.url()).pathname.endsWith(`/regions/${fixtures.region.region_id}/assets`), { timeout: 10_000 });
+  try {
+    await Promise.all([assets, page.goto(`/regions/${fixtures.region.region_id}/live`)]);
+    await expect(page.getByTestId("twin-scene")).toHaveAttribute("data-network-state", /"phase":"ready"/);
+  } finally { release(); }
+});
+
 test("denied access never mounts the native workspace or reads Engine resources", async ({ page }) => {
   let reads = 0;
   page.on("request", request => { if (request.url().includes("/api/v1/")) reads++; });

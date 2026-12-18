@@ -275,13 +275,22 @@ export function parseDigitalTwinRun(
 
 export async function fetchDigitalTwinRunCatalog(
   value: string,
-  options: { fetchImpl?: FetchLike; signal?: AbortSignal } = {},
+  options: {
+    fetchImpl?: FetchLike;
+    signal?: AbortSignal;
+    onRegions?: (regions: DigitalTwinRegionRecord[]) => void;
+  } = {},
 ): Promise<DigitalTwinRunCatalog> {
   const apiUrl = normalizeDigitalTwinApiUrl(value);
   const fetchImpl = options.fetchImpl ?? globalThis.fetch?.bind(globalThis);
   if (!fetchImpl) throw new Error("This environment cannot connect to the Digital Twin API.");
   const [regions, runValues] = await Promise.all([
-    fetchDigitalTwinRegions(apiUrl, { fetchImpl, signal: options.signal }),
+    // A region can open as soon as its catalog is validated, even while
+    // the independently paginated simulation history is still loading.
+    fetchDigitalTwinRegions(apiUrl, { fetchImpl, signal: options.signal }).then(regions => {
+      if (!options.signal?.aborted) options.onRegions?.(regions);
+      return regions;
+    }),
     fetchDigitalTwinPages<unknown>(apiUrl, "/api/v1/simulation-runs", { fetchImpl, signal: options.signal }),
   ]);
   const regionNames = new Map(regions.map((region) => [region.id, region.name]));

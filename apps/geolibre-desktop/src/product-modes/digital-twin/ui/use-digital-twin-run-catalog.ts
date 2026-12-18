@@ -27,7 +27,10 @@ export function useDigitalTwinRunCatalog(apiUrl: string, refreshKey: number = 0,
       loading = true;
       setIsLoading(true);
       try {
-        const next = await fetchDigitalTwinRunCatalog(apiUrl, { signal: controller.signal });
+        const next = await fetchDigitalTwinRunCatalog(apiUrl, {
+          signal: controller.signal,
+          onRegions: regions => setCatalog(current => ({ ...current, regions })),
+        });
         if (controller.signal.aborted) return;
         interval = digitalTwinRunCatalogInterval(next);
         setCatalog(next);
