@@ -12,6 +12,7 @@ import { Scene } from "@babylonjs/core/scene";
 import { createTwinCamera, TwinLocalFrame } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
 import { createGroundShadows } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/ground-shadows";
 import { DEFAULT_WEATHER_SETTINGS } from "../packages/ui/src/components/weather/types";
+import { setSurveyDepth, SURVEY_RENDERING_GROUP } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/rendering-groups";
 import { createTwinSky } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/sky";
 import { createBuildingGeometry, createBuildingTile } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/reference/buildings";
 import { referenceTileFeatures, type ReferenceFeature } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/reference/vector-data";
@@ -60,6 +61,23 @@ test("contact shadows follow surveyed lean and slopes, respond to sunlight and r
     assert.ok(scene.getMeshByName("pole-contact-shadows"));
     shadows.dispose();
     assert.equal(scene.getMeshByName("pole-contact-shadows"), null);
+  } finally { scene.dispose(); engine.dispose(); }
+});
+
+test("regional terrain cannot bury surveyed wires when the scan ground is unavailable", () => {
+  const engine = new NullEngine(), scene = new Scene(engine);
+  const clearsDepth = () => scene.getAutoClearDepthStencilSetup(SURVEY_RENDERING_GROUP).autoClear;
+  try {
+    setSurveyDepth(scene, "realistic", false);
+    assert.equal(clearsDepth(), true);
+    setSurveyDepth(scene, "realistic", true);
+    assert.equal(clearsDepth(), false);
+    for (const mode of ["engineering", "risk"] as const) {
+      setSurveyDepth(scene, mode, true);
+      assert.equal(clearsDepth(), true);
+    }
+    setSurveyDepth(scene, "realistic", false);
+    assert.equal(clearsDepth(), true);
   } finally { scene.dispose(); engine.dispose(); }
 });
 

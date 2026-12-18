@@ -13,7 +13,7 @@ import { createPointCloudLayer } from "./point-cloud/point-cloud-layer";
 import { createNetworkLayer } from "./assets/network-layer";
 import { EMPTY_NETWORK_ASSETS, surveyNeighborhood } from "./assets/network-geometry";
 import { createTwinSky } from "./sky";
-import { SURVEY_RENDERING_GROUP } from "./rendering-groups";
+import { setSurveyDepth } from "./rendering-groups";
 import type { TwinCoordinate, TwinSceneProps } from "./types";
 import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
 import { createImageryLayer, createTiledLayer } from "./imagery/imagery-layer";
@@ -597,7 +597,7 @@ export function TwinScene({
 
   useEffect(() => {
     const runtime = runtimeRef.current;
-    runtime?.scene.setRenderingAutoClearDepthStencil(SURVEY_RENDERING_GROUP, visualizationMode !== "realistic" || basemap === "none");
+    if (runtime) setSurveyDepth(runtime.scene, visualizationMode, basemap !== "none" && Boolean(surveyGround));
     runtime?.imagery?.setSurveyContext(runtime.pointCloudVisible, visualizationMode, theme === "dark");
     runtime?.network.setShadowsVisible(basemap !== "none" && visualizationMode !== "engineering");
   }, [visualizationMode, theme, imagerySource, terrainEnabled, basemap, surveyGround]);
