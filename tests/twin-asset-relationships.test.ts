@@ -9,7 +9,8 @@ import {
   deriveTwinAssetRelationships,
   type TwinAssetDistance,
 } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/asset-relationships";
-import type { TwinSegmentedTreeAsset } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-geometry";
+import { connectedSpans, conductorProfile, type TwinSegmentedTreeAsset } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-geometry";
+import { reviewCrownGaps } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/risk-review";
 import { TwinLocalFrame } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
 import {
   assetSceneId,
@@ -120,4 +121,39 @@ test("a moved target remains available outside the three nearest candidates", ()
   verifyWitness(nearest[3].current, 33);
   assert.deepEqual(deriveTwinAssetRelationships(catalog, shaft, offsets).nearest.map(row => row.asset.assetId), ["tree-1", "tree-2", "tree-3"]);
   assert.deepEqual(deriveTwinAssetRelationships([shaft], shaft, offsets).nearest, []);
+});
+
+test("review filters on curved 3D gaps and ranks each span once using its closest surveyed crown", () => {
+  const wire = { ...line("a", [[-50, 10, 0], [50, 10, 0]], ["west", "east"]), measuredPath: null };
+  const second = line("b", [[-50, 9, 0], [50, 9, 0]]);
+  const near = tree("near", [-1, 3, -1], [1, 7, 1]);
+  const far = tree("far", [-1, 1, -1], [1, 2, 1]);
+  const lower = tree("lower", [-1, 1, -1], [1, 6, 1]);
+  const assets = [second, near, far, lower, wire, { ...near, assetId: "inventory", segmentation: null }];
+  const review = reviewCrownGaps(assets, EMPTY_SCENE_OFFSETS, 2.5);
+  assert.equal(review.crownCount, 3);
+  assert.equal(review.spanCount, 2);
+  assert.deepEqual(review.spans.map(hit => [hit.span.assetId, hit.tree.assetId]), [["a", "near"], ["b", "near"]]);
+  close(review.spans[0].distanceM, 1);
+  close(review.spans[1].distanceM, 2);
+  assert.deepEqual(review.treeIds, new Set(["asset:lower", "asset:near"]));
+  assert.equal(reviewCrownGaps(assets, EMPTY_SCENE_OFFSETS, 0.5).spanIds.size, 0);
+  const moved = setSceneOffset(EMPTY_SCENE_OFFSETS, assetSceneId("west"), { east: 0, up: 10, north: 0 });
+  assert.deepEqual(reviewCrownGaps(assets, moved, 2.5).spanIds, new Set(["asset:b"]));
+  assert.equal(reviewCrownGaps([wire], moved, 10).crownCount, 0);
+});
+
+test("wire profile follows sag and pole edits, and branching follows only recorded same-region links", () => {
+  const main = line("main", [[0, 10, 0], [100, 10, 0]], ["a", "b"]);
+  const next = line("next", [[100, 10, 0], [105, 10, 10]], ["b", "c"]);
+  const branch = line("branch", [[100, 10, 0], [120, 10, 0]], ["d", "b"]);
+  const paths = connectedSpans(main, [main, next, branch, { ...next, regionId: "other" }, { ...next, supportIds: undefined }]);
+  assert.deepEqual(paths, [next, branch]);
+  const samples = conductorProfile(main, EMPTY_SCENE_OFFSETS);
+  close(samples[0].elevation, 1710);
+  close(samples[32].elevation, 1708);
+  close(samples[64].elevation, 1710);
+  close(samples[32].distance * 2, samples[64].distance);
+  const moved = setSceneOffset(EMPTY_SCENE_OFFSETS, assetSceneId("b"), { east: 0, up: 3, north: 0 });
+  close(conductorProfile(main, moved)[64].elevation, 1713);
 });

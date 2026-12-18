@@ -33,6 +33,7 @@ import {
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarSeparator,
+  useSidebar,
 } from "./sidebar";
 
 interface DestinationDefinition {
@@ -95,13 +96,13 @@ const utilities: UtilityDefinition[] = [
   {
     id: "data",
     label: "Data",
-    description: "Open the Expert GIS data workspace",
+    description: "Manage regional data",
     icon: Layers3,
   },
   {
     id: "settings",
     label: "Settings",
-    description: "Open Digital Twin administration",
+    description: "Open workspace settings",
     icon: Settings,
   },
 ];
@@ -112,7 +113,7 @@ export interface DigitalTwinSidebarProps {
   appVersion?: string;
   className?: string;
   regions: DigitalTwinRegion[];
-  settingsActive?: boolean;
+  dataActive?: boolean;
   themeMode?: "light" | "dark";
   onNavigate?: (destination: DigitalTwinDestination) => void;
   onOpenAlerts?: () => void;
@@ -127,7 +128,7 @@ export function DigitalTwinSidebar({
   appVersion,
   className,
   regions,
-  settingsActive = false,
+  dataActive = false,
   themeMode = "dark",
   onNavigate,
   onOpenAlerts,
@@ -135,6 +136,7 @@ export function DigitalTwinSidebar({
   onOpenSettings,
   onSelectRegion,
 }: DigitalTwinSidebarProps) {
+  const { setOpenMobile } = useSidebar();
   const activeRegion =
     regions.find((region) => region.id === activeRegionId) ?? regions[0];
   const themeClassName = themeMode === "dark" ? "dark" : "theme-light";
@@ -232,11 +234,11 @@ export function DigitalTwinSidebar({
                   <SidebarMenuButton
                     aria-label={`${label}: ${description}`}
                     aria-current={
-                      !settingsActive && activeDestination === id ? "page" : undefined
+                      !dataActive && activeDestination === id ? "page" : undefined
                     }
                     className="h-11 gap-3 px-3 text-sm group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:p-2"
-                    isActive={!settingsActive && activeDestination === id}
-                    onClick={() => onNavigate?.(id)}
+                    isActive={!dataActive && activeDestination === id}
+                    onClick={() => { setOpenMobile(false); onNavigate?.(id); }}
                     tooltip={`${label} — ${description}`}
                     type="button"
                   >
@@ -254,13 +256,13 @@ export function DigitalTwinSidebar({
                 <SidebarMenuButton
                   aria-label={`${assetDestination.label}: ${assetDestination.description}`}
                   aria-current={
-                    !settingsActive && activeDestination === assetDestination.id
+                    !dataActive && activeDestination === assetDestination.id
                       ? "page"
                       : undefined
                   }
                   className="h-11 gap-3 px-3 text-sm group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:p-2"
-                  isActive={!settingsActive && activeDestination === assetDestination.id}
-                  onClick={() => onNavigate?.(assetDestination.id)}
+                  isActive={!dataActive && activeDestination === assetDestination.id}
+                  onClick={() => { setOpenMobile(false); onNavigate?.(assetDestination.id); }}
                   tooltip={`${assetDestination.label} — ${assetDestination.description}`}
                   type="button"
                 >
@@ -282,11 +284,11 @@ export function DigitalTwinSidebar({
               <SidebarMenuItem key={id}>
                 <SidebarMenuButton
                   aria-label={label}
-                  aria-current={id === "settings" && settingsActive ? "page" : undefined}
+                  aria-current={id === "data" && dataActive ? "page" : undefined}
                   className="h-10 gap-3 px-3 text-sm group-data-[collapsible=icon]:size-8 group-data-[collapsible=icon]:p-2"
                   disabled={!action}
-                  isActive={id === "settings" && settingsActive}
-                  onClick={action}
+                  isActive={id === "data" && dataActive}
+                  onClick={() => { setOpenMobile(false); action?.(); }}
                   tooltip={action ? `${label} — ${description}` : `${label} unavailable in this deployment`}
                   type="button"
                 >

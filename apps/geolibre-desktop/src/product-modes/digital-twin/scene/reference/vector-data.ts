@@ -1,4 +1,4 @@
-import { VectorTile } from "@mapbox/vector-tile";
+import { classifyRings, VectorTile } from "@mapbox/vector-tile";
 import { PbfReader } from "pbf";
 import { ImageryLoadError } from "../imagery/tile-streamer";
 import type { ImageryTile } from "../imagery/types";
@@ -19,8 +19,13 @@ export function decodeReferenceTile(buffer: ArrayBuffer): ReferenceFeature[] {
     if (!layers.has(name)) continue;
     for (let i = 0; i < layer.length; i++) {
       const feature = layer.feature(i);
-      result.push({ layer: name, type: feature.type, properties: feature.properties,
-        paths: feature.loadGeometry().map(path => path.map(point => ({ x: point.x / feature.extent, y: point.y / feature.extent }))) });
+      const geometry = feature.loadGeometry();
+      // A building can be a multipolygon. Keep each exterior with its own courtyards.
+      const parts = name === "building" && feature.type === 3 ? classifyRings(geometry) : [geometry];
+      for (const part of parts) {
+        result.push({ layer: name, type: feature.type, properties: feature.properties,
+          paths: part.map(path => path.map(point => ({ x: point.x / feature.extent, y: point.y / feature.extent }))) });
+      }
     }
   }
   return result;

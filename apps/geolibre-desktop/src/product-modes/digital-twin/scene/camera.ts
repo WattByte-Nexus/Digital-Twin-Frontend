@@ -26,18 +26,23 @@ function validateCoordinate(coordinate: TwinCoordinate) {
  * Unlike a longitude scale based on cos(latitude), this remains usable at both poles.
  */
 export class TwinLocalFrame {
-  constructor(readonly origin: TwinCoordinate) { validateCoordinate(origin); }
+  private readonly sinLatitude: number;
+  private readonly cosLatitude: number;
+  constructor(readonly origin: TwinCoordinate) {
+    validateCoordinate(origin);
+    this.sinLatitude = Math.sin(origin.latitude * RAD);
+    this.cosLatitude = Math.cos(origin.latitude * RAD);
+  }
 
   toWorld(coordinate: TwinCoordinate): Vector3 {
     validateCoordinate(coordinate);
     const latitude = coordinate.latitude * RAD;
-    const originLatitude = this.origin.latitude * RAD;
     const longitudeDelta = normalizeLongitude(coordinate.longitude - this.origin.longitude) * RAD;
     const east = Math.cos(latitude) * Math.sin(longitudeDelta);
-    const north = Math.cos(originLatitude) * Math.sin(latitude)
-      - Math.sin(originLatitude) * Math.cos(latitude) * Math.cos(longitudeDelta);
-    const cosine = Math.sin(originLatitude) * Math.sin(latitude)
-      + Math.cos(originLatitude) * Math.cos(latitude) * Math.cos(longitudeDelta);
+    const north = this.cosLatitude * Math.sin(latitude)
+      - this.sinLatitude * Math.cos(latitude) * Math.cos(longitudeDelta);
+    const cosine = this.sinLatitude * Math.sin(latitude)
+      + this.cosLatitude * Math.cos(latitude) * Math.cos(longitudeDelta);
     const sine = Math.hypot(east, north);
     const angle = Math.atan2(sine, cosine);
     const distance = angle * EARTH_RADIUS;
@@ -170,12 +175,18 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
       }
       const widthDegrees = bounds.east >= bounds.west ? bounds.east - bounds.west : bounds.east + 360 - bounds.west;
       if (widthDegrees > 360 || widthDegrees < 0) throw new Error("Invalid longitude bounds.");
-      controller.focusLocation({
+      const center = {
         longitude: normalizeLongitude(bounds.west + widthDegrees / 2),
         latitude: (bounds.south + bounds.north) / 2,
         elevation,
-      });
-      const width = widthDegrees * RAD * EARTH_RADIUS * Math.cos(frame.origin.latitude * RAD);
+      };
+      // Stepping through a local circuit should not reproject the whole scan.
+      const target = frame.toWorld(center);
+      if (elevation !== undefined && frame.origin.elevation !== undefined && target.length() < 2_000) {
+        stopMotion();
+        camera.setTarget(target, false, true, true);
+      } else controller.focusLocation(center);
+      const width = widthDegrees * RAD * EARTH_RADIUS * Math.cos(center.latitude * RAD);
       const depth = (bounds.north - bounds.south) * RAD * EARTH_RADIUS;
       const aspect = aspectRatio();
       // Fit a bounding sphere so tilted views also contain the entire region.
@@ -241,6 +252,15 @@ export function createTwinCamera(scene: Scene, lifecycle: Pick<TwinSceneControll
 
   updateProjection();
   return { camera, controller, handleKey, stopMotion, getFrame: () => frame,
+    pose: () => ({ center: controller.getCenter(), mode, radius: camera.radius, alpha: camera.alpha, beta: camera.beta }),
+    restorePose(pose: import("./types").TwinCameraPose) {
+      controller.setViewMode(pose.mode);
+      controller.focusLocation(pose.center);
+      camera.alpha = pose.alpha;
+      camera.beta = pose.mode === "plan" ? 0.01 : pose.beta;
+      camera.radius = pose.radius;
+      updateProjection();
+    },
     setSurfaceHeight(sampler: typeof surfaceHeight) {
       if (surfaceHeight === sampler) return;
       surfaceHeight = sampler;

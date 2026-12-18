@@ -76,11 +76,10 @@ export function TwinImageryControls({ terrainEnabled, terrainStatus, onTerrainCh
   );
 }
 
-/** Provider credits remain readable without a floating settings card over the map. */
 export function TwinImageryAttribution({ source, terrainEnabled = false }: { source: ImagerySource; terrainEnabled?: boolean }) {
   const linkClassName = "relative inline-flex items-center rounded-sm py-1 underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring after:absolute after:inset-x-0 after:top-1/2 after:h-11 after:-translate-y-1/2";
   return (
-    <div className="surface-glass-overlay flex max-w-full flex-wrap items-center justify-end gap-x-2 rounded-sm px-2 text-xs text-foreground" aria-label="Map attribution">
+    <div role="group" aria-label="Map attribution" className="flex shrink-0 flex-wrap items-center justify-end gap-x-2 bg-background px-4 text-xs text-foreground">
       <a href="https://www.mapbox.com/" target="_blank" rel="noopener noreferrer" className={linkClassName}>
         <img src={mapboxLogo} width={81} height={20} alt="Mapbox" />
       </a>

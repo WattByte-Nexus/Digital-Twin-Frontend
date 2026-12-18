@@ -9,7 +9,11 @@ export function ecefCoordinate(x: number, y: number, z: number) {
   let latitude = Math.atan2(z, p * (1 - e2));
   for (let i = 0; i < 8; i++) {
     const n = a / Math.sqrt(1 - e2 * Math.sin(latitude) ** 2);
-    latitude = Math.atan2(z + e2 * n * Math.sin(latitude), p);
+    const next = Math.atan2(z + e2 * n * Math.sin(latitude), p);
+    // Converge to well below a micrometer at Earth radius.
+    const converged = Math.abs(next - latitude) < 1e-14;
+    latitude = next;
+    if (converged) break;
   }
   const n = a / Math.sqrt(1 - e2 * Math.sin(latitude) ** 2);
   const elevation = Math.abs(Math.cos(latitude)) > 0.5 ? p / Math.cos(latitude) - n : z / Math.sin(latitude) - n * (1 - e2);

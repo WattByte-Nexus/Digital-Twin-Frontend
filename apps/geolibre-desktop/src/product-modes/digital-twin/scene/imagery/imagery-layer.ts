@@ -1,4 +1,5 @@
 import { createImageryTileResource } from "./imagery-tile";
+import type { TwinVisualizationMode } from "../types";
 import type { TerrainSurface } from "../terrain/terrain";
 import type { ArcRotateCamera } from "@babylonjs/core/Cameras/arcRotateCamera";
 import { Texture } from "@babylonjs/core/Materials/Textures/texture";
@@ -64,14 +65,34 @@ export function createImageryLayer(
   onStatus: (status: ImageryStatus) => void,
   terrain?: TerrainSurface,
 ) {
+  return createTiledLayer(scene, navigation, source, onStatus, terrain, (tile, signal) => loadTexture(scene, source, tile, signal));
+}
+
+export function createTiledLayer(
+  scene: Scene,
+  navigation: { camera: ArcRotateCamera; getFrame(): TwinLocalFrame },
+  source: Pick<ImagerySource, "tileSize" | "minZoom" | "maxZoom">,
+  onStatus: (status: ImageryStatus) => void,
+  terrain: TerrainSurface | undefined,
+  load: (tile: ImageryTile, signal: AbortSignal) => Promise<Texture | null>,
+  overlay = false,
+) {
+  let opacity = 1;
+  let surveyContext = false;
+  let mode: TwinVisualizationMode = "realistic";
+  let dark = false;
   let disposed = false;
   let lastFrame = navigation.getFrame();
   let lastCamera = "";
   let lastTerrainRevision = -1;
   const streamer = createTileStreamer(source.minZoom, async (tile, signal) => {
-    const texture = await loadTexture(scene, source, tile, signal);
+    const texture = await load(tile, signal);
+    if (!texture) return { setOpacity() {}, setSurveyContext() {}, setVisible() {}, reproject() {}, dispose() {} };
     if (signal.aborted || disposed) { texture.dispose(); throw new ImageryLoadError(); }
-    return createImageryTileResource(scene, navigation, tile, texture, terrain);
+    const resource = createImageryTileResource(scene, navigation, tile, texture, terrain, overlay, !overlay);
+    resource.setOpacity(opacity);
+    resource.setSurveyContext(surveyContext, mode, dark);
+    return resource;
   }, onStatus);
 
   return {
@@ -92,6 +113,17 @@ export function createImageryLayer(
       streamer.setSelection(selectImageryTiles(camera, frame, source, terrain?.elevationRange));
     },
     setActive: streamer.setActive,
+    setOpacity(value: number) {
+      opacity = Math.max(0, Math.min(1, value));
+      streamer.forEachResource(resource => resource.setOpacity(opacity));
+    },
+    setSurveyContext(active: boolean, nextMode: TwinVisualizationMode = mode, nextDark = dark) {
+      if (active === surveyContext && nextMode === mode && dark === nextDark) return;
+      surveyContext = active;
+      mode = nextMode;
+      dark = nextDark;
+      streamer.forEachResource(resource => resource.setSurveyContext(active, mode, dark));
+    },
     retry: streamer.retry,
     dispose() { disposed = true; streamer.dispose(); },
   };

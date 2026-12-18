@@ -40,3 +40,13 @@ test("a run without ignitions leaves the current camera unchanged", () => {
   assert.equal(focusSceneOnIgnitions(scene, []), false);
   assert.deepEqual(calls, []);
 });
+
+test("playback fits the recorded perimeter and all sources in one stable view", () => {
+  const { scene, calls } = cameraRecorder();
+  focusSceneOnIgnitions(scene, [{ latitude: 39, longitude: -106 }], {
+    type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: {
+      type: "MultiPolygon", coordinates: [[[[-105, 40], [-104, 40], [-104, 41], [-105, 40]]]],
+    } }],
+  });
+  assert.deepEqual(calls, [["bounds", { west: -106, south: 39, east: -104, north: 41 }]]);
+});

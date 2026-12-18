@@ -61,6 +61,30 @@ const powerLineDetail = {
 };
 
 describe("Digital Twin asset API", () => {
+  it("skips unchanged catalog bodies and republishes after an error, a new tag or no tag", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const events: string[] = [];
+    let request = 0;
+    t.mock.method(globalThis, "fetch", async () => {
+      request++;
+      if (request === 3) throw new Error("offline");
+      const headers = new Headers();
+      if (request < 6) headers.set("ETag", request === 5 ? 'W/"new"' : 'W/"old"');
+      if (request === 2) return new Response("must not parse", { headers });
+      return Response.json([tree], { headers });
+    });
+    const stop = observeDigitalTwinAssets("http://engine.test", "region/1",
+      () => events.push(`catalog ${request}`), error => events.push(error.message));
+    try {
+      await new Promise(setImmediate);
+      for (let i = 0; i < 6; i++) {
+        t.mock.timers.tick(10_000);
+        await new Promise(setImmediate);
+      }
+      assert.deepEqual(events, ["catalog 1", "offline", "catalog 4", "catalog 5", "catalog 6", "catalog 7"]);
+    } finally { stop(); }
+  });
+
   it("refreshes live catalogs, recovers errors, and cancels without late updates", async (t) => {
     t.mock.timers.enable({ apis: ["setTimeout"] });
     let requestCount = 0;

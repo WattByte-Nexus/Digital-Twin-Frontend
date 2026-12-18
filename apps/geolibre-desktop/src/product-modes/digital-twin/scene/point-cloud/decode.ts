@@ -14,7 +14,7 @@ export async function decodePointTile(buffer: ArrayBuffer, expectedPoints: numbe
   const offsets = new Float32Array(positions);
   const colors = new Float32Array(expectedPoints * 4);
   for (let i=0; i<expectedPoints; i++) {
-    if (![offsets[i*3], offsets[i*3+1], offsets[i*3+2]].every(Number.isFinite)) throw new Error("Nonfinite point position.");
+    if (!Number.isFinite(offsets[i*3]) || !Number.isFinite(offsets[i*3+1]) || !Number.isFinite(offsets[i*3+2])) throw new Error("Nonfinite point position.");
     colors[i*4] = color.value[i*3]/255;
     colors[i*4+1] = color.value[i*3+1]/255;
     colors[i*4+2] = color.value[i*3+2]/255;

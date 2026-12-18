@@ -1,3 +1,4 @@
+import type { TwinVisualizationMode } from "../types";
 import type { TerrainSurface } from "../terrain/terrain";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { StandardMaterial } from "@babylonjs/core/Materials/standardMaterial";
@@ -17,15 +18,19 @@ export function createImageryTileResource(
   texture: Texture,
   terrain?: TerrainSurface,
   overlay = false,
+  satellite = false,
 ) {
   const mesh = new Mesh(`satellite-${tile.key}`, scene);
   const material = new StandardMaterial(`satellite-${tile.key}`, scene);
   try {
     createImageryTileVertexData(tile, navigation.getFrame(), terrain?.sample, !overlay, terrain?.meshRefinement).applyToMesh(mesh, true);
     mesh.isPickable = false;
+    mesh.metadata = { groundTile: true };
     mesh.setEnabled(false);
-    material.disableLighting = true;
-    material.emissiveColor = Color3.White();
+    // Leave scan RGB, cartography and analytical colors independent of sunlight.
+    material.disableLighting = !satellite;
+    material.emissiveColor = satellite ? Color3.Gray() : Color3.White();
+    if (satellite) material.diffuseColor.setAll(0.58);
     material.diffuseTexture = texture;
     material.specularColor = Color3.Black();
     material.backFaceCulling = false;
@@ -58,6 +63,21 @@ export function createImageryTileResource(
     checkedRevision = terrain?.revision;
   };
   return {
+    setOpacity(value: number) { material.alpha = value; },
+    setSurveyContext(active: boolean, mode: TwinVisualizationMode, dark: boolean) {
+      if (!satellite) return;
+      // Retain each tile and its terrain geometry when switching viewpoints.
+      // A low, uniform fill keeps engineering detail readable on shaded slopes.
+      const matte = mode === "engineering";
+      material.diffuseTexture = matte ? null : texture;
+      material.diffuseColor.setAll(matte ? 0.24 : mode === "risk" ? 0.36 : 0.58);
+      if (matte) {
+        if (dark) material.emissiveColor.set(0.05, 0.08, 0.12);
+        else material.emissiveColor.set(0.61, 0.64, 0.67);
+      } else {
+        material.emissiveColor.setAll(mode === "risk" ? 0.29 : active ? 0.38 : 0.5);
+      }
+    },
     isVisible: () => mesh.isEnabled(),
     setVisible(visible: boolean) {
       if (visible) synchronizeGeometry(navigation.getFrame());

@@ -1,3 +1,4 @@
+import { sampleAtElapsedTime } from "../apps/geolibre-desktop/src/product-modes/digital-twin/ui/run-exposure";
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
@@ -249,4 +250,12 @@ test("run tab loading rejects malformed EVT land-cover entries", async () => {
     }),
     /invalid run metrics/i,
   );
+});
+
+test("comparison respects elapsed time across unequal intervals and never projects past the run", () => {
+  const samples = [{ tick: 1 }, { tick: 3 }, { tick: 4 }];
+  assert.equal(sampleAtElapsedTime(samples, 0.05, 0.1), undefined);
+  assert.equal(sampleAtElapsedTime(samples, 0.2, 0.1)?.tick, 1);
+  assert.equal(sampleAtElapsedTime(samples, 0.3, 0.1)?.tick, 3);
+  assert.equal(sampleAtElapsedTime(samples, 0.5, 0.1), undefined);
 });

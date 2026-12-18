@@ -44,6 +44,7 @@ function FilterSearch({
   value,
   ...props
 }: FilterSearchProps) {
+  const inputRef = React.useRef<HTMLInputElement>(null);
   const searchValue = typeof value === "string" ? value : "";
 
   return (
@@ -56,7 +57,11 @@ function FilterSearch({
         className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
       />
       <Input
-        className="h-9 border-input bg-card pl-8 pr-8 text-xs shadow-none hover:border-foreground/25 focus-visible:border-ring"
+        ref={inputRef}
+        className={cn(
+          "h-9 border-input bg-card pl-8 pr-10 text-xs shadow-none hover:border-foreground/25 focus-visible:border-ring",
+          searchValue && "[&::-webkit-search-cancel-button]:hidden",
+        )}
         onChange={(event) => onValueChange(event.target.value)}
         placeholder={placeholder}
         type="search"
@@ -66,8 +71,11 @@ function FilterSearch({
       {searchValue ? (
         <Button
           aria-label="Clear search"
-          className="absolute right-1.5 top-1/2 size-5 -translate-y-1/2 rounded-sm p-0 text-muted-foreground hover:text-foreground"
-          onClick={() => onValueChange("")}
+          className="absolute right-0 top-1/2 size-9 after:absolute after:-inset-1 -translate-y-1/2 rounded-sm p-0 text-muted-foreground hover:text-foreground"
+          onClick={() => {
+            onValueChange("");
+            inputRef.current?.focus();
+          }}
           size="icon"
           type="button"
           variant="ghost"

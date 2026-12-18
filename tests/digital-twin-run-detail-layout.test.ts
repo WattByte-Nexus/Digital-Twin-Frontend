@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { tsImport } from "tsx/esm/api";
 
 const runsViewSource = readFileSync(
   new URL(
@@ -30,10 +33,35 @@ const playbackWorkspaceSource = readFileSync(
   ),
   "utf8",
 );
+test("simulation history invites a first run only after a successful load", async () => {
+  const { RunsView } = await tsImport(
+    "../apps/geolibre-desktop/src/product-modes/digital-twin/ui/views/RunsView.tsx",
+    { parentURL: import.meta.url, tsconfig: "tsconfig.base.json" },
+  );
+  const render = (isLoading: boolean, error: Error | null, lastSuccessAt: Date | null) =>
+    renderToStaticMarkup(createElement(RunsView, {
+      location: "/regions/example/runs",
+      regions: [], runs: [], theme: "dark", isLoading, error, lastSuccessAt,
+    }));
+  assert.match(render(false, null, null), /Loading runs…/);
+  const loading = render(true, null, null);
+  assert.match(loading, /Loading runs…/);
+  assert.doesNotMatch(loading, /No runs yet/);
+  const failure = render(false, new Error("Internal API details"), null);
+  assert.match(failure, /Couldn’t load runs/);
+  assert.doesNotMatch(failure, /No runs yet|Internal API details/);
+  for (const polling of [false, true]) {
+    const empty = render(polling, null, new Date());
+    assert.match(empty, /No runs yet/);
+    assert.equal(empty.match(/New simulation/g)?.length, 1);
+    assert.doesNotMatch(empty, /No matching runs|Loading runs…/);
+  }
+});
+
 test("simulation history opens a run from its scenario cell", () => {
   assert.match(
     runsViewSource,
-    /<TableCell>\s*<Button[\s\S]*?onClick=\{\(\) => onOpenRun\(run\.id\)\}[\s\S]*?\{run\.scenarioName \?\? "—"\}[\s\S]*?<\/Button>\s*<\/TableCell>/,
+    /<TableCell>\s*<Button[\s\S]*?onClick=\{\(\) => onOpenRun\(run\.id, run\.regionId\)\}[\s\S]*?\{run\.scenarioName \?\? "Open run"\}[\s\S]*?<\/Button>\s*<\/TableCell>/,
   );
   assert.match(
     runsViewSource,
@@ -54,8 +82,7 @@ test("run detail positions graphs beside or below the expandable scene and provi
   assert.match(playbackWorkspaceSource, /aria-label=\{playing \? "Pause playback" : "Play playback"\}/);
   assert.match(playbackWorkspaceSource, /const RUN_PLAYBACK_INTERVAL_MS = 250;/);
   assert.match(playbackWorkspaceSource, /aria-label="Simulation playback tick"/);
-  assert.match(playbackWorkspaceSource, /<\/p>\s*<Card\s+aria-label="Simulation timeline"/);
-  assert.doesNotMatch(playbackWorkspaceSource, /absolute bottom-3 left-3 right-3/);
+  assert.match(playbackWorkspaceSource, /ref=\{sceneCardRef\}[\s\S]*?aria-label="Simulation timeline"[\s\S]*?absolute inset-x-3 bottom-3/);
   assert.doesNotMatch(runDetailSource, /Run timeline/);
   assert.match(runTabsSource, /<TabsTrigger value="overview">Overview<\/TabsTrigger>/);
   assert.match(runTabsSource, /fill-primary text-primary-foreground/);

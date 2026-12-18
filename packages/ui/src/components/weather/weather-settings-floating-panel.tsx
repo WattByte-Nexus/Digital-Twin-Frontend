@@ -8,7 +8,10 @@ import {
   FloatingMapPanel,
   FloatingMapPanelDragHandle,
 } from "../floating-map-panel";
-import type { FloatingPanelAnchor } from "../floating-map-panel-geometry";
+import type {
+  FloatingPanelAnchor,
+  FloatingPanelSize,
+} from "../floating-map-panel-geometry";
 import type { WeatherSettingsPanelProps } from "./types";
 import { WeatherSettingsPanel } from "./weather-settings-panel";
 
@@ -18,6 +21,7 @@ const WEATHER_PANEL_FORM_HEIGHT = 832;
 export interface WeatherSettingsFloatingPanelProps
   extends WeatherSettingsPanelProps {
   defaultOpen?: boolean;
+  launcherSize?: FloatingPanelSize;
   onOpenChange?: (open: boolean) => void;
   open?: boolean;
   trigger?: React.ReactElement;
@@ -25,6 +29,7 @@ export interface WeatherSettingsFloatingPanelProps
 
 export function WeatherSettingsFloatingPanel({
   defaultOpen = false,
+  launcherSize,
   onOpenChange,
   open,
   trigger,
@@ -68,12 +73,13 @@ export function WeatherSettingsFloatingPanel({
       : 0);
 
   return (
-    <div className="pointer-events-none absolute inset-0 z-10">
+    <div className={cn("pointer-events-none absolute inset-0", panelPresent ? "z-20" : "z-10")}>
       <FloatingMapLauncher
         anchor={anchor}
         hidden={isOpen || panelPresent}
         onActivate={() => setOpen(true)}
         onAnchorChange={setAnchor}
+        size={launcherSize}
       >
         {React.cloneElement(triggerElement, {
           "aria-expanded": isOpen,
@@ -86,7 +92,6 @@ export function WeatherSettingsFloatingPanel({
           anchor={anchor}
           aria-label="Weather settings"
           defaultSize={{ width: WEATHER_PANEL_WIDTH, height: panelHeight }}
-          fitToBounds
           onAnchorChange={setAnchor}
         >
           <div
@@ -123,7 +128,7 @@ export function WeatherSettingsFloatingPanel({
               type="button"
               variant="ghost"
               size="icon"
-              className="absolute right-2 top-2 z-20 h-7 w-7 rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+              className="absolute right-1 top-1 z-20 size-11 rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
               aria-label="Close weather settings"
               onClick={() => setOpen(false)}
             >

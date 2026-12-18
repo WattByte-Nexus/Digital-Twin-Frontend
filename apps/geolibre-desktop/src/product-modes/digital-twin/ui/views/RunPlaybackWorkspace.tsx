@@ -49,6 +49,8 @@ import {
   loadRunTab,
   type RunTabData,
 } from "../digital-twin-run-api";
+import { RunComparison } from "./RunComparison";
+import { SimulationOverlay } from "../SimulationOverlay";
 import { focusSceneOnIgnitions } from "../run-scene-focus";
 
 interface RunPlaybackWorkspaceProps {
@@ -56,6 +58,8 @@ interface RunPlaybackWorkspaceProps {
   sceneControllerRef: RefObject<TwinSceneController | null>;
   sceneSlot: ReactNode;
   sceneReady: boolean;
+  theme: import("@geolibre/ui").SurfaceTheme;
+  runs: CatalogRunRecord[];
   run: CatalogRunRecord;
 }
 
@@ -160,6 +164,7 @@ export function RunPlaybackWorkspace({
   sceneControllerRef,
   sceneSlot,
   sceneReady,
+  theme, runs,
   run,
 }: RunPlaybackWorkspaceProps) {
   const [behavior, setBehavior] = useState<BehaviorState>({ status: "loading" });
@@ -244,9 +249,15 @@ export function RunPlaybackWorkspace({
   const ignitionCoordinatesKey = run.ignitionPoints
     .map(({ latitude, longitude }) => `${latitude},${longitude}`)
     .join(";");
+  const focusedRun = useRef<string>("");
   const focusIgnitions = useEffectEvent(() => {
     const scene = sceneControllerRef.current;
-    if (scene) focusSceneOnIgnitions(scene, run.ignitionPoints);
+    if (!scene || behavior.status === "loading") return;
+    if (behavior.status === "ready" && behavior.data.run.run_id !== run.id) return;
+    const key = JSON.stringify([run.id, ignitionCoordinatesKey]);
+    if (focusedRun.current === key) return;
+    const footprint = behavior.status === "ready" ? behavior.data.samples.at(-1)?.result : undefined;
+    if (focusSceneOnIgnitions(scene, run.ignitionPoints, footprint)) focusedRun.current = key;
   });
   useEffect(() => {
     if (!sceneReady) return;
@@ -254,7 +265,7 @@ export function RunPlaybackWorkspace({
       focusIgnitions();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [sceneReady, run.id, ignitionCoordinatesKey]);
+  }, [sceneReady, run.id, ignitionCoordinatesKey, behavior.status]);
 
   useEffect(() => {
     if (!sceneReady) return;
@@ -286,15 +297,16 @@ export function RunPlaybackWorkspace({
       aria-label="Run playback and visual analysis"
       className={`grid gap-4 ${sceneExpanded ? "lg:grid-cols-1" : "lg:grid-cols-[minmax(0,1.35fr)_minmax(360px,0.8fr)]"}`}
     >
-      <div className="grid min-w-0 gap-3">
+      <div className="flex min-w-0 flex-col gap-2">
         <Card
-          className={`relative gap-0 overflow-hidden bg-background py-0 ${sceneExpanded ? "min-h-[70vh]" : "min-h-[500px]"}`}
+          className={`relative gap-0 overflow-hidden bg-muted py-0 ${sceneExpanded ? "h-[75dvh] min-h-96" : "h-[clamp(20rem,calc(100dvh-19rem),36rem)]"}`}
           ref={sceneCardRef}
         >
-          <div className="absolute inset-0">{sceneSlot}</div>
+          <div className="absolute inset-x-0 top-0 bottom-20">{sceneSlot}</div>
+          <SimulationOverlay points={run.ignitionPoints} result={selectedSample?.result} />
           <div className="absolute left-3 top-3 z-10 flex flex-wrap gap-2">
             <Badge variant="secondary"><MapPin aria-hidden="true" /> {run.regionName}</Badge>
-            <Badge variant="secondary"><Flame aria-hidden="true" /> {run.ignitionPoints.length} ignition points</Badge>
+            <Badge variant="secondary"><Flame aria-hidden="true" /> {run.ignitionPoints.length} ignition {run.ignitionPoints.length === 1 ? "point" : "points"}</Badge>
           </div>
           <Button
             aria-label={sceneExpanded ? "Restore scene size" : "Expand scene"}
@@ -309,42 +321,44 @@ export function RunPlaybackWorkspace({
           >
             {sceneExpanded ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
           </Button>
-        </Card>
-
-        <p className="text-xs text-muted-foreground">The timeline updates the charts. Ignition markers and simulation results are not displayed in the scene yet.</p>
-
-        <Card
-          aria-label="Simulation timeline"
-          className="flex-row items-center gap-3 px-3 py-2"
-        >
-          <Button
-            aria-label={playing ? "Pause playback" : "Play playback"}
-            disabled={sampleCount < 2}
-            onClick={() => {
-              if (!playing && sampleIndex >= sampleCount - 1) setSampleIndex(0);
-              setPlaying((current) => !current);
-            }}
-            size="icon"
-            variant="secondary"
+          <Card
+            aria-label="Simulation timeline"
+            surface="panel"
+            className="absolute inset-x-3 bottom-3 z-10 flex-row items-center gap-3 px-3 py-2"
           >
-            {playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
-          </Button>
-          <Slider
-            aria-label="Simulation playback tick"
-            className="min-w-0 flex-1"
-            disabled={sampleCount < 2}
-            max={Math.max(0, sampleCount - 1)}
-            onValueChange={([value]) => {
-              setPlaying(false);
-              setSampleIndex(value ?? 0);
-            }}
-            step={1}
-            value={[Math.min(sampleIndex, Math.max(0, sampleCount - 1))]}
-          />
-          <span className="whitespace-nowrap font-mono text-xs text-muted-foreground">
-            {selectedSample ? `Tick ${selectedSample.tick}` : "No ticks"}
-          </span>
+            <Button
+              aria-label={playing ? "Pause playback" : "Play playback"}
+              disabled={sampleCount < 2}
+              onClick={() => {
+                if (!playing && sampleIndex >= sampleCount - 1) setSampleIndex(0);
+                setPlaying((current) => !current);
+              }}
+              className="size-11"
+              size="icon"
+              variant="secondary"
+            >
+              {playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+            </Button>
+            <Slider
+              aria-label="Simulation playback tick"
+              className="min-w-0 flex-1"
+              disabled={sampleCount < 2}
+              max={Math.max(0, sampleCount - 1)}
+              onValueChange={([value]) => {
+                setPlaying(false);
+                setSampleIndex(value ?? 0);
+              }}
+              step={1}
+              value={[Math.min(sampleIndex, Math.max(0, sampleCount - 1))]}
+            />
+            <span className="whitespace-nowrap text-sm font-medium tabular-nums">
+              {selectedSample ? `Tick ${selectedSample.tick}` : "No ticks"}
+            </span>
+          </Card>
         </Card>
+
+        {selectedSample && <RunComparison apiUrl={apiUrl} theme={theme} runs={runs} run={run} sample={selectedSample} />}
+        <p className="text-xs text-muted-foreground">Numbers mark ignition sources. The dashed outline shows the affected area at the selected tick.</p>
       </div>
 
       <div className={`grid gap-4 ${sceneExpanded ? "lg:grid-cols-2" : "grid-cols-1"}`}>

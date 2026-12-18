@@ -6,11 +6,12 @@ import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Ray } from "@babylonjs/core/Culling/ray";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
-import goldenSurvey from "./fixtures/golden-survey-network.json";
 import fixtures from "./fixtures/twin-network-assets.json";
-import { fetchDigitalTwinAssets } from "../apps/geolibre-desktop/src/lib/digital-twin-assets";
+import goldenSurvey from "./fixtures/golden-survey-network.json";
+import { fetchDigitalTwinAssets, type DigitalTwinTreeAsset } from "../apps/geolibre-desktop/src/lib/digital-twin-assets";
 import { createTwinCamera, TwinLocalFrame } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
-import { conductorPaths, networkPoint, previewConductorFrame, previewConductorPaths, selectTwinNetworkAssets, surveyNeighborhood } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-geometry";
+import { conductorPaths, networkPoint, previewConductorFrame, previewConductorPaths, selectTwinNetworkAssets, surveyNeighborhood, usesMeasuredPath } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-geometry";
+import { reviewCrownGaps } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/risk-review";
 import { createNetworkLayer } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-layer";
 import { assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, setSceneOffset } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/object-position";
 
@@ -43,10 +44,12 @@ test("API poles and conductor paths retain surveyed elevations, dimensions, lean
     }
     const lines = f.scene.getMeshByName("network-conductors")!;
     const positions = lines.getVerticesData(VertexBuffer.PositionKind)!;
-    assert.equal(positions.length, 15, "two endpoints plus the complete three-point measured fragment");
+    assert.equal(positions.length, (17 + 3) * 3, "curved span and the complete three-point measured fragment");
     assert.equal(positions[1], 12);
-    assert.equal(positions[4], 14);
-    assert.equal(positions[10], 8, "measured sag must survive instead of a fabricated curve");
+    assert.equal(positions[16 * 3 + 1], 14);
+    const width = Math.abs(positions[16 * 3] - positions[0]);
+    assert.ok(Math.abs(positions[8 * 3 + 1] - (13 - 0.02 * width)) < 0.001);
+    assert.equal(positions[18 * 3 + 1], 8, "the measured fragment retains its actual midpoint");
     // Ordinary camera movement and streaming terrain do not alter absolute survey elevations.
     f.navigation.setSurfaceHeight(() => 1705);
     f.navigation.handleKey({ key: "ArrowRight", preventDefault() {} } as KeyboardEvent);
@@ -114,6 +117,41 @@ test("only resolved computed connections replace raw traces from their own captu
   assert.deepEqual(selectTwinNetworkAssets(unresolved, "golden-co"), unresolved);
 });
 
+test("cable tension and explicit static sag control midspan drop without moving attachments", async () => {
+  const f = await fixture();
+  try {
+    const span = f.assets.find(asset => asset.kind === "power_line" && asset.supportIds);
+    assert.ok(span?.kind === "power_line" && span.supportIds);
+    const poles = f.assets.filter(asset => asset.kind === "power_pole");
+    const conductor = {
+      massPerMeterKgM: 1, spanLengthM: 80, conductorDiameterM: 0.028, horizontalTensionN: 9810,
+      airDensityKgM3: 1.225, dragCoefficient: 1, staticSagM: null, elasticModulusPa: null, crossSectionalAreaM2: null,
+    };
+    const frame = f.navigation.getFrame();
+    const [start, end] = span.coordinates.map(point => networkPoint(frame, point));
+    for (const [staticSagM, drop] of [[null, 0.8], [1.75, 1.75]] as const) {
+      f.layer.setAssets([...poles, { ...span, conductor: { ...conductor, staticSagM } }]);
+      const positions = f.scene.getMeshByName("network-conductors")!.getVerticesData(VertexBuffer.PositionKind)!;
+      const last = positions.length - 3;
+      assert.ok(Vector3.Distance(Vector3.FromArray(positions), start) < 1e-5);
+      assert.ok(Vector3.Distance(Vector3.FromArray(positions, last), end) < 1e-5);
+      assert.ok(Math.abs((start.y + end.y) / 2 - positions[last / 2 + 1] - drop) < 1e-5);
+    }
+    const head = f.scene.getMeshByName(`network-pole-head:${span.supportIds[0]}`)!;
+    const offsets = setSceneOffset(EMPTY_SCENE_OFFSETS, assetSceneId(span.supportIds[0]), { east: 0, north: 12, up: 3 });
+    f.layer.setOffsets(offsets);
+    const run = end.subtract(head.position);
+    assert.ok(Math.abs(run.x * Math.cos(head.rotation.y) - run.z * Math.sin(head.rotation.y)) < 1e-6);
+    assert.deepEqual(head.position, start.add(new Vector3(0, 3, 12)));
+    const [curve] = previewConductorPaths(frame, span, offsets);
+    assert.ok(Math.abs((head.position.y + end.y) / 2 - curve[8].y - Math.hypot(run.x, run.z) * 0.02) < 1e-6);
+    assert.deepEqual(curve[0], head.position);
+    const distant = setSceneOffset(offsets, assetSceneId(span.supportIds[1]), { east: 150, north: 0, up: 0 });
+    const [longSpan] = previewConductorPaths(frame, span, distant);
+    assert.equal((longSpan[0].y + longSpan[16].y) / 2 - longSpan[8].y, 2, "visual sag is capped on long spans");
+  } finally { f.dispose(); }
+});
+
 test("conductor bundle offsets are metric and measured fragments are not duplicated", async () => {
   const f = await fixture();
   try {
@@ -132,7 +170,10 @@ test("attached conductors keep interior curve points when the path reaches both 
     const span = f.assets.find(asset => asset.kind === "power_line" && asset.supportIds)!;
     const [west, east] = span.coordinates;
     const middle = { lon: (west.lon + east.lon) / 2, lat: west.lat, elevationM: 1708 };
-    const [curved] = conductorPaths(f.navigation.getFrame(), { ...span, measuredPath: [west, middle, east] });
+    const measured = { ...span, measuredPath: [west, middle, east] };
+    assert.equal(usesMeasuredPath(measured), true);
+    assert.equal(usesMeasuredPath({ ...span, measuredPath: [west, middle, middle] }), false);
+    const [curved] = previewConductorPaths(f.navigation.getFrame(), measured, EMPTY_SCENE_OFFSETS);
     assert.equal(curved.length, 3);
     assert.equal(curved[1].y, 8);
     const [reversed] = conductorPaths(f.navigation.getFrame(), { ...span, measuredPath: [east, middle, west] });
@@ -227,6 +268,12 @@ test("the survey opening frames its supported spans and uses imported pole eleva
     const center = { longitude: -105.25, latitude: 39.75, elevation: 1730 };
     assert.equal(surveyNeighborhood(f.assets, "golden-lidar", center), undefined);
     const associated = f.assets.map(asset => ({ ...asset, sourceRef: "point-cloud:golden-lidar:version:asset" }));
+    const poles = associated.filter(asset => asset.kind === "power_pole");
+    const remote = { ...poles[0], assetId: "outlier", base: { ...poles[0].base, lon: -105 } };
+    const neighborhood = surveyNeighborhood([...poles, remote], "golden-lidar", center);
+    assert.ok(neighborhood);
+    assert.ok(neighborhood.bounds.east - neighborhood.bounds.west < 0.005);
+    assert.ok(neighborhood.bounds.east < -105.24);
     const frame = surveyNeighborhood(associated, "golden-lidar", center);
     assert.ok(frame);
     assert.equal(frame.elevation, 1700);
@@ -247,14 +294,22 @@ test("picking selects a specific conductor and position edits move and restore i
     const lines = f.scene.getMeshByName("network-conductors")!;
     const point = (x: number, y: number, z: number) => new Vector3(x, y, z);
     const pick = (x: number, y: number) => f.layer.pick(new Ray(point(x, y, -20), point(0, 0, 1), 40), 0.15)?.id;
-    assert.equal(pick(0, 13), spanId);
+    const midpoint = Vector3.FromArray(lines.getVerticesData(VertexBuffer.PositionKind)!, 8 * 3);
+    assert.equal(pick(midpoint.x, midpoint.y), spanId);
     assert.equal(pick(0, 8), fragmentId);
+    f.layer.setSelected(fragmentId);
+    const outline = f.scene.getMeshByName("selected-conductor-outline")!;
+    assert.equal(outline.isPickable, false);
+    assert.equal(outline.isEnabled(), true);
+    f.layer.setSelected(poleId);
+    assert.ok(outline.isDisposed());
+    assert.equal(f.scene.getMeshByName("selected-conductor-outline"), null);
 
     const offsets = setSceneOffset(EMPTY_SCENE_OFFSETS, fragmentId, { east: 2, north: 0, up: 10 });
     const withPole = setSceneOffset(offsets, poleId, { east: 0, north: 3, up: 2 });
     f.layer.setOffsets(withPole);
-    assert.equal(pick(0, 13), undefined);
-    assert.equal(pick(0, 14), spanId);
+    assert.equal(pick(midpoint.x, midpoint.y), undefined);
+    assert.equal(pick(midpoint.x, midpoint.y + 1), spanId);
     assert.equal(pick(2, 18), fragmentId);
     assert.equal(pick(0, 8), undefined);
     const moved = f.scene.getMeshByName("network-pole:survey-pole-west")!;
@@ -274,7 +329,7 @@ test("picking selects a specific conductor and position edits move and restore i
     assert.equal(moved.position.y, 8);
     f.layer.setOffsets(EMPTY_SCENE_OFFSETS);
     assert.equal(moved.position.y, 6);
-    assert.equal(pick(0, 13), spanId);
+    assert.equal(pick(midpoint.x, midpoint.y), spanId);
 
     f.layer.setOffsets(withPole);
     f.navigation.controller.focusLocation({ longitude: -105.2501, latitude: 39.75, elevation: 1695 });
@@ -358,6 +413,37 @@ test("unchanged polls reuse resources; origin rebase preserves geography; replac
   } finally { f.dispose(); }
 });
 
+test("review highlights only matching trees, follows visibility, and releases overlays when closed", async () => {
+  const f = await fixture();
+  try {
+    const tree: DigitalTwinTreeAsset = {
+      kind: "tree", regionId: "golden-co", assetId: "review", location: { lon: -105.25, lat: 39.75 },
+      species: null, heightM: 8, canopyRadiusM: 1, sourceRef: null,
+      segmentation: { bounds: [-105.25001, 39.74999, 1706, -105.24999, 39.75001, 1711], pointCount: 100 },
+    };
+    const assets = [...f.assets, tree];
+    f.layer.setAssets(assets);
+    f.layer.setVisibility({ lines: true, poles: true, trees: true, treeBounds: true });
+    const baseline = f.scene.meshes.length;
+    const regular = f.scene.getMeshByName("network-tree-bounds:review")!;
+    const review = reviewCrownGaps(assets, EMPTY_SCENE_OFFSETS, 3);
+    const color = Color3.Red();
+    for (let i = 0; i < 3; i++) {
+      f.layer.setReview(review, color);
+      const stroke = f.scene.getMeshByName("review-conductors")!;
+      const marked = f.scene.getMeshByName("review-crown:asset:review")!;
+      assert.ok(!stroke.isPickable && !marked.isPickable && !regular.isEnabled());
+      f.layer.setVisibility({ lines: false, poles: true, trees: false, treeBounds: true });
+      assert.ok(!stroke.isEnabled() && !marked.isEnabled());
+      f.layer.setVisibility({ lines: true, poles: true, trees: true, treeBounds: true });
+      assert.ok(stroke.isEnabled() && marked.isEnabled());
+      f.layer.setReview(undefined, color);
+      assert.equal(f.scene.meshes.length, baseline);
+      assert.ok(regular.isEnabled());
+    }
+  } finally { f.dispose(); }
+});
+
 test("regional rendering rejects mixed ownership and duplicate asset identities", async () => {
   const f = await fixture();
   try {
@@ -372,8 +458,8 @@ test("segmented trees use only measured WGS84/elevation envelopes and shared geo
   try {
     const tree = { kind: "tree" as const, assetId: "measured-tree", regionId: "golden-co",
       location: { lon: -105.25, lat: 39.75 }, heightM: 999, canopyRadiusM: 999, species: null,
-      sourceRef: "native-survey", segmentation: { bounds: [-105.2501, 39.7499, 1703, -105.2499, 39.7501, 1718] as [number, number, number, number, number, number], pointCount: 812 } };
-    const unsegmented = { ...tree, assetId: "inventory-only", segmentation: null };
+      sourceRef: "point-cloud:golden:v1:tree:1", segmentation: { bounds: [-105.2501, 39.7499, 1703, -105.2499, 39.7501, 1718] as [number, number, number, number, number, number], pointCount: 812 } };
+    const unsegmented = { ...tree, assetId: "inventory-only", heightM: 10, canopyRadiusM: 3, segmentation: null };
     const parsed = await fetchDigitalTwinAssets("http://engine.test", "golden-co", {
       fetchImpl: async () => Response.json([tree, { ...tree, assetId: "second-tree" }, unsegmented].map(asset => ({
         kind: asset.kind, asset_id: asset.assetId, region_id: asset.regionId, location: asset.location,
@@ -382,10 +468,29 @@ test("segmented trees use only measured WGS84/elevation envelopes and shared geo
       }))),
     });
     const assets = selectTwinNetworkAssets([...f.assets, ...parsed], "golden-co");
-    assert.equal(assets.length, f.assets.length + 2);
+    assert.equal(assets.length, f.assets.length + 3);
     f.layer.setAssets(assets);
+    const model = f.scene.getMeshByName("network-tree:inventory-only")!;
+    assert.equal(model.metadata.representation, "inventory-model");
+    assert.equal(f.scene.getMeshByName("network-tree-bounds:inventory-only"), null);
+    assert.deepEqual(model.scaling.asArray(), [6, 6, 6]);
+    f.layer.setSurfaceHeight({ revision: 1, sample: () => 1700 });
+    assert.equal(f.navigation.getFrame().toCoordinate(model.position).elevation, 1707);
     const mesh = f.scene.getMeshByName("network-tree:measured-tree")!;
     const second = f.scene.getMeshByName("network-tree:second-tree")!;
+    f.layer.setCapturedSurvey({ datasetId: "golden", version: "v2" });
+    assert.equal(mesh.isVisible, true);
+    f.layer.setCapturedSurvey({ datasetId: "golden", version: "v1" });
+    assert.equal(mesh.isVisible, false);
+    assert.equal(mesh.isEnabled(), true);
+    assert.equal(model.isVisible, true);
+    f.layer.setOffsets(setSceneOffset(EMPTY_SCENE_OFFSETS, assetSceneId(tree.assetId), { east: 1, up: 0, north: 0 }));
+    assert.equal(mesh.isVisible, true);
+    assert.equal(second.isVisible, false);
+    f.layer.setOffsets(EMPTY_SCENE_OFFSETS);
+    assert.equal(mesh.isVisible, false);
+    f.layer.setCapturedSurvey(null);
+    assert.equal(mesh.isVisible, true);
     assert.equal(mesh.geometry, second.geometry, "instances must share native envelope geometry");
     assert.equal(mesh.material, second.material);
     assert.equal(mesh.material?.wireframe, false);
@@ -442,6 +547,21 @@ test("tree bounds follow the measured crown and trunks follow sampled ground", a
     const crown = meshByRole();
     const bounds = meshByRole("-bounds");
     const trunk = meshByRole("-trunk");
+    const positions = trunk.getVerticesData(VertexBuffer.PositionKind)!;
+    const colors = trunk.getVerticesData(VertexBuffer.ColorKind)!;
+    assert.equal(colors.length / 4, positions.length / 3);
+    assert.ok(new Set(colors).size > 8, "bark has tonal variation");
+    let rootRadius = 0, midRadius = 0, branchReach = 0;
+    for (let i = 0; i < positions.length; i += 3) {
+      const radius = Math.hypot(positions[i], positions[i + 2]);
+      const y = positions[i + 1];
+      assert.ok(y >= -0.5 && y <= 0.5, "all modeled geometry stays between the base and attachment");
+      if (y === -0.5) rootRadius = Math.max(rootRadius, radius);
+      if (y === 0) midRadius = Math.max(midRadius, radius);
+      if (y > 0.25) branchReach = Math.max(branchReach, radius);
+    }
+    assert.ok(rootRadius > midRadius && midRadius > 0);
+    assert.ok(branchReach > rootRadius);
     const coordinate = (mesh: typeof crown, x: number, y: number, z: number) =>
       f.navigation.getFrame().toCoordinate(Vector3.TransformCoordinates(new Vector3(x, y, z), mesh.computeWorldMatrix(true)));
     const assertRooted = () => {

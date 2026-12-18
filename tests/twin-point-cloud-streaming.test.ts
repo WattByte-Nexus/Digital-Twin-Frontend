@@ -33,6 +33,21 @@ test("ECEF ellipsoid conversion preserves altitude, poles and date line", () => 
   assert.ok(Math.abs(ecefCoordinate(0,0,6356752.314245).elevation) < 1e-5);
   assert.ok(Math.abs(ecefCoordinate(6378237,0,0).elevation-100) < 1e-5);
 });
+test("projection convergence preserves submillimeter elevation across latitudes", () => {
+  const flattening = 1 / 298.257223563;
+  const eccentricitySquared = flattening * (2 - flattening);
+  for (const latitude of [-89.999, -60, -15, 0, 39.752, 88]) {
+    const phi = latitude * Math.PI / 180;
+    const normal = 6378137 / Math.sqrt(1 - eccentricitySquared * Math.sin(phi) ** 2);
+    for (const height of [-400, 1750, 9000]) {
+      const point = ecefCoordinate(0, (normal + height) * Math.cos(phi),
+        (normal * (1 - eccentricitySquared) + height) * Math.sin(phi));
+      assert.ok(Math.abs(point.latitude - latitude) < 1e-9);
+      assert.ok(Math.abs(point.elevation - height) < 1e-4);
+    }
+  }
+});
+
 test("PNTS parser preserves RGB and RTC; frame rebase preserves geographic placement", async () => {
   const decoded = await decodePointTile(pntsFixture(),2);
   assert.deepEqual([...decoded.colors], [1,0,128/255,1,0,1,0,1].map(Math.fround));
@@ -71,7 +86,7 @@ import { NullEngine } from "@babylonjs/core/Engines/nullEngine";
 import { Scene } from "@babylonjs/core/scene";
 import { createTwinCamera } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
 import { createPointCloudLayer, type PointCloudStatus } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/point-cloud/point-cloud-layer";
-import type { DigitalTwinReadyPointCloudDataset } from "../apps/geolibre-desktop/src/lib/digital-twin-point-cloud";
+import type { TwinPointCloudDataset } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/types";
 import { createPointProcessor, type PointProcessor } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/point-cloud/processor";
 function testProcessor(): PointProcessor {
   const sources = new Map<number,Awaited<ReturnType<typeof decodePointTile>>>();
@@ -104,7 +119,7 @@ test("native renderer retries only explicitly, hides, caches, rebases and releas
     return fail ? new Response(null,{status:500}) : new Response(pntsFixture());
   };
   let status: PointCloudStatus | undefined;
-  const dataset = { tilesetUrl: "https://tiles.test/tileset.json" } as DigitalTwinReadyPointCloudDataset;
+  const dataset = { tilesetUrl: "https://tiles.test/tileset.json" } as TwinPointCloudDataset;
   const layer = createPointCloudLayer(scene,navigation,dataset,next=>{status=next;},testProcessor());
   try {
     layer.update(); await settle(); layer.update(); await settle(); layer.update();
@@ -149,7 +164,7 @@ test("parked or disposed layers abort obsolete manifest responses", async () => 
   let resolveFetch: ((response: Response)=>void) | undefined;
   globalThis.fetch = async (_input,init) => { signal=init?.signal; return new Promise(resolve=>{resolveFetch=resolve;}); };
   let publishes = 0;
-  const layer = createPointCloudLayer(scene,navigation,{tilesetUrl:"https://tiles.test/tileset.json"} as DigitalTwinReadyPointCloudDataset,()=>{publishes++;},testProcessor());
+  const layer = createPointCloudLayer(scene,navigation,{tilesetUrl:"https://tiles.test/tileset.json"} as TwinPointCloudDataset,()=>{publishes++;},testProcessor());
   try {
     layer.update(); layer.setActive(false); assert.equal(signal?.aborted,true);
     layer.dispose(); const before = publishes;
@@ -218,7 +233,7 @@ test("network concurrency is bounded and hiding aborts every obsolete request", 
     return new Promise(resolve=>{complete.push(resolve);});
   };
   let status: PointCloudStatus | undefined;
-  const layer = createPointCloudLayer(scene,navigation,{tilesetUrl:"https://tiles.test/tileset.json"} as DigitalTwinReadyPointCloudDataset,next=>{status=next;},testProcessor());
+  const layer = createPointCloudLayer(scene,navigation,{tilesetUrl:"https://tiles.test/tileset.json"} as TwinPointCloudDataset,next=>{status=next;},testProcessor());
   try {
     layer.update(); await settle(); layer.update();
     assert.equal(signals.length,6); assert.equal(status?.pending,6);

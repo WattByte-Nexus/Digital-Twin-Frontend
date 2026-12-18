@@ -40,7 +40,7 @@ function groundFootprint(camera: ArcRotateCamera, planes: Plane[]): Vector3[] {
   return polygon;
 }
 
-export function selectImageryTiles(camera: ArcRotateCamera, frame: TwinLocalFrame, source: ImagerySource, elevationRange?: readonly [number, number]): ImageryTile[] {
+export function selectImageryTiles(camera: ArcRotateCamera, frame: TwinLocalFrame, source: Pick<ImagerySource, "tileSize" | "minZoom" | "maxZoom">, elevationRange?: readonly [number, number]): ImageryTile[] {
   if (![camera.radius, camera.target.x, camera.target.z, source.tileSize, source.minZoom, source.maxZoom].every(Number.isFinite)
     || camera.radius <= 0 || source.tileSize <= 0 || source.minZoom < 0 || source.maxZoom > 24
     || !Number.isInteger(source.minZoom) || !Number.isInteger(source.maxZoom) || source.minZoom > source.maxZoom) return [];
@@ -261,6 +261,8 @@ export function createImageryTileVertexData(
     triangle(a + stride, a + stride + 1, a);
   }
   if (elevation && skirts) {
+    // Vertical tile seals must never tilt the normals of the lit ground.
+    VertexData.ComputeNormals(positions, indices, normals);
     // Vertical skirts seal T-junctions between different levels of terrain detail.
     const boundary: number[] = [];
     for (let column = 0; column < lastColumn; column++) boundary.push(column);
@@ -271,14 +273,13 @@ export function createImageryTileVertexData(
     const start = positions.length / 3;
     for (const index of boundary) {
       positions.push(positions[index * 3], positions[index * 3 + 1] - skirtDepth, positions[index * 3 + 2]);
-      normals.push(0, 1, 0);
+      normals.push(normals[index * 3], normals[index * 3 + 1], normals[index * 3 + 2]);
       uvs.push(uvs[index * 2], uvs[index * 2 + 1]);
     }
     for (let i = 0; i < boundary.length; i++) {
       const next = (i + 1) % boundary.length;
       if (continuousEdge(boundary[i], boundary[next])) indices.push(boundary[i], start + i, boundary[next], boundary[next], start + i, start + next);
     }
-    VertexData.ComputeNormals(positions, indices, normals);
   }
   const data = new VertexData();
   data.positions = positions; data.normals = normals; data.uvs = uvs; data.indices = indices;

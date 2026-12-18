@@ -15,7 +15,7 @@ export const DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS: DigitalTwinReferenceSettin
 
 const groups: { title: string; items: [keyof DigitalTwinReferenceSettings, string][] }[] = [
   { title: "Reference labels", items: [["placeLabels", "City & place names"], ["roadLabels", "Road names & route numbers"], ["poiLabels", "Points of interest"], ["waterLabels", "Water names"]] },
-  { title: "Map detail", items: [["roads", "Roads & paths"], ["water", "Water features"], ["buildings", "Building footprints"], ["parks", "Parks & green space"], ["boundaries", "Administrative boundaries"]] },
+  { title: "Map detail", items: [["roads", "Roads & paths"], ["water", "Water features"], ["buildings", "Buildings"], ["parks", "Parks & green space"], ["boundaries", "Administrative boundaries"]] },
 ];
 
 export interface DigitalTwinSurveyVisibility {
@@ -42,24 +42,25 @@ export interface DigitalTwinSurveyControls {
   onRetry?(): void;
   onFocus?(): void;
   focusDisabled?: boolean;
+  hasAssets?: boolean;
 }
 
 function SurveySection({ survey }: { survey: DigitalTwinSurveyControls }) {
   return <>
-    <DropdownMenuLabel>Survey & model</DropdownMenuLabel>
+    <DropdownMenuLabel>{survey.name || survey.hasAssets ? "Survey & model" : "Survey"}</DropdownMenuLabel>
     <div role="status" className="max-w-72 px-2 py-2 text-sm">
       {survey.name ? <p className="font-medium">{survey.name}</p> : null}
       <p className="text-muted-foreground">{survey.status}</p>
       {survey.error ? <p className="text-destructive">{survey.error}</p> : null}
     </div>
-    {([["pointCloud", "Point cloud"], ["trees", "Segmented trees"], ["treeBounds", "Tree bounding boxes"], ["poles", "Measured poles"], ["lines", "Conductor lines"]] as const).map(([key, label]) =>
-      <DropdownMenuCheckboxItem key={key} className="min-h-11 rounded-lg" checked={survey.visibility[key]} disabled={key === "treeBounds" && !survey.visibility.trees} onSelect={event => event.preventDefault()} onCheckedChange={checked => survey.onVisibilityChange({ ...survey.visibility, [key]: checked === true })}>{label}</DropdownMenuCheckboxItem>)}
-    <DropdownMenuCheckboxItem className="min-h-11 rounded-lg" checked={survey.includeGroundScan}
+    {survey.name || survey.hasAssets ? ([["pointCloud", "Point cloud"], ["trees", "Trees"], ["treeBounds", "Tree bounding boxes"], ["poles", "Measured poles"], ["lines", "Conductor lines"]] as const).filter(([key]) => key === "pointCloud" ? survey.name : survey.hasAssets).map(([key, label]) =>
+      <DropdownMenuCheckboxItem key={key} className="min-h-11 rounded-lg" checked={survey.visibility[key]} disabled={key === "treeBounds" && !survey.visibility.trees} onSelect={event => event.preventDefault()} onCheckedChange={checked => survey.onVisibilityChange({ ...survey.visibility, [key]: checked === true })}>{label}</DropdownMenuCheckboxItem>) : null}
+    {survey.name ? <DropdownMenuCheckboxItem className="min-h-11 rounded-lg" checked={survey.includeGroundScan}
       disabled={!survey.visibility.pointCloud || !survey.name}
       onSelect={event => event.preventDefault()} onCheckedChange={checked => survey.onIncludeGroundScanChange(checked === true)}>
       Include ground scan
-    </DropdownMenuCheckboxItem>
-    {survey.onFocus ? <DropdownMenuItem className="min-h-11 rounded-lg" disabled={survey.focusDisabled} onSelect={survey.onFocus}>Focus on survey</DropdownMenuItem> : null}
+    </DropdownMenuCheckboxItem> : null}
+    {survey.name && survey.onFocus ? <DropdownMenuItem className="min-h-11 rounded-lg" disabled={survey.focusDisabled} onSelect={survey.onFocus}>Focus on survey</DropdownMenuItem> : null}
     {survey.onRetry ? <DropdownMenuItem className="min-h-11 rounded-lg" onSelect={survey.onRetry}>Retry survey</DropdownMenuItem> : null}
     {survey.attribution ? <p className="max-w-72 px-2 py-2 text-xs text-muted-foreground">{survey.attribution}</p> : null}
     <DropdownMenuSeparator />
@@ -80,7 +81,11 @@ export function DigitalTwinReferenceControls({ value, onValueChange, theme, disa
     <DropdownMenuTrigger asChild>
       <Button variant="ghost" size="sm" disabled={disabled && !survey} className="min-h-11 shrink-0 motion-safe:active:scale-[0.97]" aria-label="Map layers"><Layers3 aria-hidden="true" className="size-4" />Layers</Button>
     </DropdownMenuTrigger>
-    <DropdownMenuContent align="start" className={`${surfaceThemeClassName(theme)} surface-glass-overlay min-w-[max(16rem,var(--radix-dropdown-menu-trigger-width))] rounded-xl p-1.5 motion-reduce:animate-none`}>
+    <DropdownMenuContent
+      align="start"
+      className={`${surfaceThemeClassName(theme)} surface-glass-overlay min-w-[max(16rem,var(--radix-dropdown-menu-trigger-width))] overscroll-y-contain rounded-xl p-1.5 motion-reduce:animate-none`}
+      style={{ maxHeight: "min(36rem, 75dvh, var(--radix-dropdown-menu-content-available-height))" }}
+    >
       {survey ? <SurveySection survey={survey} /> : null}
       {groups.map(({ title, items }, index) => <Fragment key={title}>
         {index > 0 ? <DropdownMenuSeparator /> : null}

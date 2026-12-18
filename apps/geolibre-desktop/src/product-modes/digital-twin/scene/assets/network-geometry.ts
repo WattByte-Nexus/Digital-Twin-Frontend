@@ -6,7 +6,10 @@ import { assetSceneId, IMPORTED_POSITION, type TwinSceneObjectId, type TwinScene
 
 export type TwinSegmentedTreeAsset = DigitalTwinTreeAsset & { segmentation: NonNullable<DigitalTwinTreeAsset["segmentation"]> };
 type TwinPowerLine = DigitalTwinPowerLineAsset & { poleTops?: DigitalTwinPowerLineAsset["coordinates"] };
-export type TwinNetworkAsset = DigitalTwinPowerPoleAsset | TwinPowerLine | TwinSegmentedTreeAsset;
+export type TwinNetworkAsset = DigitalTwinTreeAsset | DigitalTwinPowerPoleAsset | TwinPowerLine;
+export function hasMeasuredCrown(asset: TwinNetworkAsset): asset is TwinSegmentedTreeAsset {
+  return asset.kind === "tree" && asset.segmentation != null;
+}
 export const EMPTY_NETWORK_ASSETS: readonly TwinNetworkAsset[] = [];
 
 export function surveyAssociatedAssets(assets: readonly TwinNetworkAsset[], datasetId: string) {
@@ -40,6 +43,17 @@ export function surveyNeighborhood(assets: readonly TwinNetworkAsset[], datasetI
     const edge = Math.max(36, Math.min(90, Vector3.Distance(startPoint, endPoint) * 0.7));
     representative = { center, edge, score };
   }
+  // Fragment-only surveys may have no support links. Frame an actual pole
+  // near the median of the measured network, independent of distant outliers.
+  if (!representative && poles.size) {
+    const bases = Array.from(poles.values(), pole => networkPoint(frame, pole.base));
+    const median = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+    const x = median(bases.map(point => point.x)), z = median(bases.map(point => point.z));
+    for (const point of bases) {
+      const score = Math.hypot(point.x - x, point.z - z);
+      if (!representative || score < representative.score) representative = { center: point, edge: 55, score };
+    }
+  }
   if (!representative) return undefined;
   const { center, edge } = representative;
   const bottom = frame.toCoordinate(center.add(new Vector3(-edge, 0, -edge)));
@@ -59,7 +73,7 @@ export function selectTwinNetworkAssets(assets: readonly DigitalTwinAsset[], reg
     byId.set(asset.assetId, asset);
   }
   const connectedCaptures = new Set<string>();
-  const scene = assets.filter((asset): asset is TwinNetworkAsset => asset.kind !== "tree" || asset.segmentation != null).map<TwinNetworkAsset>(asset => {
+  const scene = assets.map<TwinNetworkAsset>(asset => {
     if (asset.kind !== "power_line" || !asset.supportIds || asset.measuredPath) return asset;
     const capture = asset.sourceRef?.match(/^(point-cloud:[^:]+:[^:]+):connection:/)?.[1];
     if (!capture) return asset;
@@ -78,10 +92,11 @@ export function selectTwinNetworkAssets(assets: readonly DigitalTwinAsset[], reg
 }
 
 export function networkAssetGeometryKey(asset: TwinNetworkAsset): string {
-  if (asset.kind === "tree") return JSON.stringify([asset.assetId, asset.regionId, asset.kind, asset.segmentation, asset.sourceRef]);
+  if (asset.kind === "tree") return JSON.stringify([asset.assetId, asset.regionId, asset.kind, asset.segmentation, asset.location, asset.heightM, asset.canopyRadiusM, asset.sourceRef]);
   return JSON.stringify(asset.kind === "power_pole"
     ? [asset.assetId, asset.regionId, asset.kind, asset.base, asset.top, asset.radiusM]
-    : [asset.assetId, asset.regionId, asset.kind, asset.poleTops ?? asset.coordinates, asset.measuredPath, asset.supportIds, asset.conductorOffsetsM]);
+    : [asset.assetId, asset.regionId, asset.kind, asset.poleTops ?? asset.coordinates, asset.measuredPath, asset.supportIds,
+      asset.conductorOffsetsM, staticSag(asset)]);
 }
 
 export function networkPoint(frame: TwinLocalFrame, point: DigitalTwinPowerPoleAsset["base"]): Vector3 {
@@ -124,8 +139,44 @@ function pathLengths(path: readonly Vector3[]) {
   return lengths;
 }
 
-/** Apply local preview translations to imported paths without changing their samples or anchors. */
+/** Same midspan drop as the Engine's static feature projection, in metres. */
+export function staticSag(asset: TwinPowerLine) {
+  const cable = asset.conductor;
+  if (!cable) return undefined;
+  return cable.staticSagM ?? cable.massPerMeterKgM * 9.81 * cable.spanLengthM ** 2 / (8 * cable.horizontalTensionN);
+}
+
+/** Apply sag after positioning the supports. A fixed number of segments keeps
+ * the render and picking buffers reusable when an operator moves a pole. */
 export function previewConductorPaths(
+  frame: TwinLocalFrame,
+  asset: TwinPowerLine,
+  offsets: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>,
+): Vector3[][] {
+  const paths = placedConductorPaths(frame, asset, offsets);
+  if (asset.measuredPath && !asset.supportIds) return paths;
+  const sag = staticSag(asset);
+  return paths.map(path => {
+    if (path.length !== 2) return path;
+    const [start, end] = path;
+    const horizontal = Math.hypot(end.x - start.x, end.z - start.z);
+    // Endpoint-only captures have no cable properties. Keep this visual
+    // estimate bounded and separate from the Engine's calculation inputs.
+    const drop = horizontal > 0 ? sag ?? Math.min(2, horizontal * 0.02) : 0;
+    const segments = 16;
+    const curve = [start];
+    for (let i = 1; i < segments; i++) {
+      const t = i / segments;
+      const point = Vector3.Lerp(start, end, t);
+      point.y -= 4 * drop * t * (1 - t);
+      curve.push(point);
+    }
+    curve.push(end);
+    return curve;
+  });
+}
+
+function placedConductorPaths(
   frame: TwinLocalFrame,
   asset: TwinPowerLine,
   offsets: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>,
@@ -165,13 +216,46 @@ const wrapLongitude = (longitude: number) => ((longitude + 180) % 360 + 360) % 3
 const finiteCoordinate = (coordinate: TwinCoordinate) =>
   Number.isFinite(coordinate.longitude) && Number.isFinite(coordinate.latitude) && Number.isFinite(coordinate.elevation);
 
+function conductorFrame(asset: TwinPowerLine) {
+  const anchor = (asset.poleTops ?? asset.coordinates)[0];
+  return new TwinLocalFrame({ longitude: anchor.lon, latitude: anchor.lat, elevation: anchor.elevationM });
+}
+
+export function usesMeasuredPath(asset: TwinPowerLine) {
+  if (!asset.measuredPath) return false;
+  // The inspector must use the same support matching as the rendered line.
+  return !asset.supportIds || conductorPaths(conductorFrame(asset), asset)[0].length > 2;
+}
+
+/** Equally spaced stations along the first displayed wire, including both ends. */
+export function conductorProfile(asset: TwinPowerLine, offsets: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>) {
+  const frame = conductorFrame(asset);
+  const path = previewConductorPaths(frame, asset, offsets)[0];
+  if (!path || path.length < 2) return [];
+  const lengths = pathLengths(path);
+  const length = lengths[lengths.length - 1];
+  let edge = 1;
+  return Array.from({ length: 65 }, (_, i) => {
+    const distance = length * i / 64;
+    while (edge < path.length - 1 && lengths[edge] < distance) edge++;
+    const step = lengths[edge] - lengths[edge - 1];
+    const t = step > 0 ? (distance - lengths[edge - 1]) / step : 0;
+    const point = frame.toCoordinate(Vector3.Lerp(path[edge - 1], path[edge], t));
+    return { ...point, distance, elevation: point.elevation! };
+  });
+}
+
+export function connectedSpans(asset: TwinPowerLine, lines: readonly TwinPowerLine[]) {
+  return lines.filter(line => line.assetId !== asset.assetId && line.regionId === asset.regionId
+    && line.supportIds?.some(id => asset.supportIds?.includes(id)));
+}
+
 /** Frame the visible preview and anchor selection halfway along one displayed path. */
 export function previewConductorFrame(
   asset: TwinPowerLine,
   offsets: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>,
 ) {
-  const anchor = (asset.poleTops ?? asset.coordinates)[0];
-  const frame = new TwinLocalFrame({ longitude: anchor.lon, latitude: anchor.lat, elevation: anchor.elevationM });
+  const frame = conductorFrame(asset);
   const paths = previewConductorPaths(frame, asset, offsets);
   const path = paths.find(points => points.length > 0);
   if (!path) return undefined;
@@ -222,4 +306,12 @@ export function treeEnvelope(frame: TwinLocalFrame, asset: TwinSegmentedTreeAsse
   const minimum = frame.toWorld({ longitude: west, latitude: south, elevation: bottom });
   const maximum = frame.toWorld({ longitude: east, latitude: north, elevation: top });
   return { center: minimum.add(maximum).scale(0.5), size: maximum.subtract(minimum) };
+}
+
+/** Inventory symbols follow the original display proportions. They provide no
+ * surveyed elevation or crown bounds for distance measurements. */
+export function inventoryTreeModel(asset: DigitalTwinTreeAsset) {
+  const height = asset.heightM ?? 8;
+  const radius = asset.canopyRadiusM ?? 2.5;
+  return { height, radius, centerHeight: height * 0.7, diameter: radius * 2, crownHeight: height * 0.6 };
 }

@@ -88,7 +88,7 @@ describe("Digital Twin frontend composition", () => {
     assert.doesNotMatch(workspaceSource, /id: "boulder"/);
   });
 
-  it("places map controls in a dedicated subtoolbar below the application header", () => {
+  it("keeps a separate navigation landmark and shares the header row on wide screens", () => {
     assert.match(
       topbarSource,
       /<\/header>\s*\{mapToolbar \? \(\s*<nav\s+aria-label="Map controls"/
@@ -97,6 +97,8 @@ describe("Digital Twin frontend composition", () => {
       topbarSource,
       /<header[\s\S]*?\{mapToolbar \? \([\s\S]*?<\/header>/
     );
+    assert.ok(topbarSource.includes("@[65rem]/chrome:contents"));
+    assert.ok(topbarSource.includes("@[65rem]/chrome:flex-1"));
     assert.equal(topbarSource.match(/border-b border-separator/g)?.length, 2);
     assert.match(topbarSource, /<nav[\s\S]*?bg-card/);
   });

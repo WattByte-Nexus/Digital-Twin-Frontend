@@ -1,6 +1,7 @@
 import { TwinLocalFrame } from "../camera";
 import { decodePointTile } from "./decode";
 import { projectPoints } from "./geometry";
+import { preparePointFootprints } from "./point-footprint";
 import type { TwinCoordinate } from "../types";
 
 // Keep only RTC-relative ECEF offsets here. RGB and projected positions transfer
@@ -23,6 +24,7 @@ self.onmessage = async (event: MessageEvent<{ command: "load" | "project" | "rem
     const source = sources.get(id);
     if (!source) throw new Error("Point source was released.");
     const projected = projectPoints(source.offsets,source.rtc,new TwinLocalFrame(origin));
+    if (colors) preparePointFootprints(projected.positions, colors);
     const result = { positions: projected.positions, colors, origin: projected.origin.asArray(), points: source.points, bytes: source.bytes };
     const transfer: Transferable[] = [result.positions.buffer];
     if (colors) transfer.push(colors.buffer);

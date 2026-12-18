@@ -10,6 +10,7 @@ export interface DigitalTwinEarthEngineStyle {
 export interface DigitalTwinEarthEngineLayer {
   id: string;
   layerId: string;
+  version?: string;
   name: string;
   band?: string;
   units?: string;
@@ -72,6 +73,7 @@ function parseLayer(
     id: `${regionId}:${layerId}`,
     layerId,
     name: nonEmptyString(value.name) ?? layerId,
+    version: nonEmptyString(value.version),
     band: nonEmptyString(value.band),
     units: nonEmptyString(value.units),
     url: resolveDigitalTwinApiUrl(apiUrl, sourceUrl),

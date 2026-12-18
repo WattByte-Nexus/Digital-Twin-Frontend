@@ -14,8 +14,8 @@ describe("Native run setup design and accepted inputs", () => {
   it("preserves the native draggable panel and anchored action area", () => {
     assert.match(source, /defaultSize=\{\{ width: 416, height: 831 \}\}/);
     assert.match(source, /<FloatingMapPanelDragHandle/);
-    assert.match(source, /<\/ScrollArea>\s*<section aria-label="Configuration summary"/);
-    assert.match(source, /<\/section>\s*<CardFooter className="mt-auto flex-row/);
+    assert.match(source, /<\/ScrollArea>\s*\{activeStep !== "review" && <section aria-label="Configuration summary"/);
+    assert.match(source, /<\/section>\}\s*<CardFooter className="mt-auto flex-row/);
     assert.match(source, /<header className="[^"]*bg-background/);
   });
   it("keeps five focused steps with shadcn keyboard navigation", () => {
@@ -26,9 +26,10 @@ describe("Native run setup design and accepted inputs", () => {
     assert.match(source, /<ArrowLeft aria-hidden="true" \/>/);
     assert.match(source, /<ArrowRight aria-hidden="true" \/>/);
   });
-  it("preserves coordinate entry, removal and undo/redo without scene placement", () => {
+  it("preserves coordinate entry, removal and undo/redo alongside scene placement", () => {
     assert.match(source, /<ScenarioIgnitionCoordinates/);
-    assert.doesNotMatch(source, /maplibre|Marker|handleMapClick|Pause map placement/);
+    assert.match(source, /<SimulationOverlay/);
+    assert.match(source, /Pause map placement/);
     assert.match(source, /Remove ignition source/);
     assert.match(source, /<Undo2 aria-hidden="true" \/> Undo/);
     assert.match(source, /<Redo2 aria-hidden="true" \/> Redo/);

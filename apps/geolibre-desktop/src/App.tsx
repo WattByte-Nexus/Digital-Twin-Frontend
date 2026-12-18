@@ -76,9 +76,9 @@ function AuthorizedWorkspace({ access, navigate, route }: AuthorizedApplicationP
         organizationName={access.organization.name}
         showWeather
         themeMode={themeMode}
-        onNavigate={(view, resourceId) =>
+        onNavigate={(view, regionId, resourceId) =>
           navigate(
-            `/regions/${encodeURIComponent(activeRegionId)}/${view}${
+            `/regions/${encodeURIComponent(regionId)}/${view}${
               resourceId ? `/${encodeURIComponent(resourceId)}` : ""
             }`,
           )
@@ -92,9 +92,6 @@ function AuthorizedWorkspace({ access, navigate, route }: AuthorizedApplicationP
                   `/workspace?returnTo=${encodeURIComponent(route.location)}`,
                 )
             : undefined
-        }
-        onSelectRegion={(regionId) =>
-          navigate(`/regions/${encodeURIComponent(regionId)}/${route.view}`)
         }
         onToggleTheme={toggleThemeMode}
       />

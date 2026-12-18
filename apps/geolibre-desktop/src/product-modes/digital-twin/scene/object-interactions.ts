@@ -1,4 +1,5 @@
 import { Camera } from "@babylonjs/core/Cameras/camera";
+import type { Ray } from "@babylonjs/core/Culling/ray";
 import { Matrix, Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { CreateLineSystem } from "@babylonjs/core/Meshes/Builders/linesBuilder";
 import { CreateTorus } from "@babylonjs/core/Meshes/Builders/torusBuilder";
@@ -33,6 +34,8 @@ function horizontalIntersection(origin: Vector3, direction: Vector3, elevation: 
 
 const MOVE_THRESHOLD = 4;
 const PICK_TOLERANCE = 5;
+const SELECTION_MARKER_RADIUS_PX = 10;
+const MOVE_HANDLE_RADIUS_PX = 22;
 
 interface PointerLocation { x: number; y: number }
 
@@ -96,7 +99,7 @@ export function createObjectInteractions(
     const { east, north, up } = offsets.get(selection.id) ?? IMPORTED_POSITION;
     selectionPoint = navigation.getFrame().toWorld(selection.importedPoint).addInPlaceFromFloats(east, up, north);
     marker.position.copyFrom(selectionPoint);
-    marker.scaling.setAll(markerScale(selectionPoint, 10));
+    marker.scaling.setAll(markerScale(selectionPoint, SELECTION_MARKER_RADIUS_PX));
   }
 
   const rayAt = (x: number, y: number) => scene.createPickingRay(x, y, null, camera);
@@ -105,17 +108,29 @@ export function createObjectInteractions(
     return { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
   };
 
-  function pickNetwork(x: number, y: number) {
+  function pickMoveHandle(ray: Ray, selection: TwinSceneSelection | null) {
+    if (!selection || !selectionPoint) return undefined;
+    const toMarker = selectionPoint.subtract(ray.origin);
+    const distanceAlongRay = Vector3.Dot(toMarker, ray.direction);
+    if (distanceAlongRay < 0) return undefined;
+    const distanceFromRay = toMarker.subtractInPlace(ray.direction.scale(distanceAlongRay)).length();
+    const handleRadius = marker.scaling.x * (MOVE_HANDLE_RADIUS_PX / SELECTION_MARKER_RADIUS_PX);
+    if (distanceFromRay <= handleRadius) return { id: selection.id, point: selectionPoint };
+    return undefined;
+  }
+
+  function pickNetwork(x: number, y: number, moveSelection: TwinSceneSelection | null = null) {
     const ray = rayAt(x, y);
     const neighbor = rayAt(x + PICK_TOLERANCE, y);
     const nearTolerance = Vector3.Distance(ray.origin, neighbor.origin);
     const toleranceSlope = Vector3.Distance(ray.direction, neighbor.direction);
-    const asset = network.pick(ray, Math.max(0.05, nearTolerance + camera.radius * toleranceSlope));
+    const asset = pickMoveHandle(ray, moveSelection)
+      ?? network.pick(ray, Math.max(0.05, nearTolerance + camera.radius * toleranceSlope));
     return { ray, nearTolerance, toleranceSlope, asset };
   }
 
-  function pick(x: number, y: number) {
-    const { ray, nearTolerance, toleranceSlope, asset } = pickNetwork(x, y);
+  function pick(x: number, y: number, moveSelection: TwinSceneSelection | null = null) {
+    const { ray, nearTolerance, toleranceSlope, asset } = pickNetwork(x, y, moveSelection);
     if (asset) return asset;
     const point = getPointCloud()?.pick(ray, nearTolerance, toleranceSlope, camera.maxZ);
     return point ? { id: "survey" as const, point } : undefined;
@@ -148,7 +163,7 @@ export function createObjectInteractions(
     if (queuedHover) {
       const { x, y } = queuedHover;
       queuedHover = undefined;
-      const { asset: hit } = pickNetwork(x, y);
+      const { asset: hit } = pickNetwork(x, y, options.moving ? options.selection : null);
       hovered = hit && { ...hit, view, projection, offset: options.offsets.get(hit.id) };
     }
     if (!hovered || !network.isVisible(hovered.id) || hovered.view !== view || hovered.projection !== projection
@@ -180,7 +195,7 @@ export function createObjectInteractions(
     press = { id: event.pointerId, x, y, moved: false };
     const { moving, selection, offsets } = getOptions();
     if (!moving || !selection || !selectionPoint) return;
-    const hit = pick(x, y);
+    const hit = pick(x, y, selection);
     if (hit?.id !== selection.id) return;
     const { origin, direction } = rayAt(x, y);
     const start = horizontalIntersection(origin, direction, hit.point.y);

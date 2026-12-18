@@ -5,7 +5,8 @@ import { Scene } from "@babylonjs/core/scene";
 import { Camera } from "@babylonjs/core/Cameras/camera";
 import { createTerrain, type TerrainSurface } from "./terrain/terrain";
 import { createSurveyTerrain } from "./terrain/survey-terrain";
-import type { SurveyGround } from "./terrain/survey-ground";
+import { surveyGroundHeight, type SurveyGround } from "./terrain/survey-ground";
+import { createGroundOverlay } from "./ground-overlay";
 import { createTwinCamera } from "./camera";
 import { createReferenceGrid, tokenColor } from "./reference-grid";
 import { createPointCloudLayer } from "./point-cloud/point-cloud-layer";
@@ -13,7 +14,8 @@ import { createNetworkLayer } from "./assets/network-layer";
 import { EMPTY_NETWORK_ASSETS, surveyNeighborhood } from "./assets/network-geometry";
 import { createTwinSky } from "./sky";
 import type { TwinCoordinate, TwinSceneProps } from "./types";
-import { createImageryLayer } from "./imagery/imagery-layer";
+import { RawTexture } from "@babylonjs/core/Materials/Textures/rawTexture";
+import { createImageryLayer, createTiledLayer } from "./imagery/imagery-layer";
 import { DEFAULT_TWIN_VIEW_LOCATION } from "./imagery/source";
 import type { ImageryStatus } from "./imagery/types";
 import { DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS, DEFAULT_DIGITAL_TWIN_SURVEY_VISIBILITY } from "@geolibre/ui";
@@ -23,25 +25,31 @@ import { EMPTY_SCENE_OFFSETS, IMPORTED_POSITION } from "./object-position";
 
 /** Persistent Babylon viewport. React owns UI; Babylon owns the canvas and camera. */
 export function TwinScene({
-  regionId, bounds, theme, viewMode, onReady, onError,
+  regionId, bounds, theme, weather, viewMode, onReady, onError,
+  visualizationMode = "realistic", rawPoints = false, riskReview,
   networkAssets = EMPTY_NETWORK_ASSETS, assetPhase = "unassigned",
   surveyVisibility = DEFAULT_DIGITAL_TWIN_SURVEY_VISIBILITY, pointCloudDataset = null, pointCloudRetryGeneration = 0, onPointCloudStatus, onInitialSurveyFrame,
   objectOffsets = EMPTY_SCENE_OFFSETS, selectedObject = null, measurement = null, moveSelectedObject = false, onObjectSelect, onAssetHover, onObjectMove, onObjectMoveCancel,
-  imagerySource = null, onImageryStatus, imageryRetryGeneration = 0,
+  raster, rasterOpacity = raster?.style.opacity ?? 1, onRasterLegend, onRasterStatus, imagerySource = null, onImageryStatus, imageryRetryGeneration = 0,
   basemap = "satellite", referenceSource = null, referenceSettings = DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS,
   referenceRetryGeneration = 0, onReferenceStatus,
   terrainEnabled = false, terrainRetryGeneration = 0, onTerrainStatus,
   physicsTestGeneration = 0, onPhysicsTestStatus,
   className = "",
 }: TwinSceneProps) {
+  const opacityRef = useRef(rasterOpacity);
+  const weatherRef = useRef(weather);
+  weatherRef.current = weather;
+  const labelCanvas = useRef<HTMLCanvasElement>(null);
+  const lighting = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [publishedGround, setPublishedGround] = useState<{ key: string; grid: SurveyGround }>();
   const groundKey = JSON.stringify([regionId, pointCloudDataset?.datasetId, pointCloudDataset?.version]);
   const surveyGround = publishedGround?.key === groundKey ? publishedGround.grid : undefined;
-  const callbacks = useRef({ onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus, onInitialSurveyFrame });
-  callbacks.current = { onReady, onError, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus, onInitialSurveyFrame };
-  const referenceStyle = useRef({ settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark" });
-  referenceStyle.current = { settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark" };
+  const callbacks = useRef({ onReady, onError, onRasterStatus, onRasterLegend, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus, onInitialSurveyFrame });
+  callbacks.current = { onReady, onError, onRasterStatus, onRasterLegend, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus, onInitialSurveyFrame };
+  const referenceStyle = useRef({ settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark", visualizationMode });
+  referenceStyle.current = { settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark", visualizationMode };
   const surveyVisibilityRef = useRef(surveyVisibility);
   surveyVisibilityRef.current = surveyVisibility;
   const initialFrame = useRef({ regionId, used: false });
@@ -63,12 +71,15 @@ export function TwinScene({
   const canFrameSurvey = Boolean(onInitialSurveyFrame);
   const runtimeRef = useRef<{
     scene: Scene;
+    requestRender(): void;
     active: boolean;
     imageryVisible: boolean;
     pointCloudVisible: boolean;
     terrain: ReturnType<typeof createTerrain> | null;
     surface?: TerrainSurface;
+    surveyGround?: SurveyGround;
     physics: ReturnType<typeof import("./physics-test").createPhysicsTest> | null;
+    raster?: ReturnType<typeof createTiledLayer>;
     imagery: ReturnType<typeof createImageryLayer> | null;
     references: ReturnType<typeof createReferenceLayer> | null;
     pointCloud: ReturnType<typeof createPointCloudLayer> | null;
@@ -106,18 +117,41 @@ export function TwinScene({
       const currentScene = scene;
       let active = true;
       let failed = false;
-      const markUserNavigation = () => { initialFrame.current.used = true; };
+      // Custom interaction picking already runs once per frame.
+      currentScene.skipPointerMovePicking = true;
+      // Keep Babylon's input pump, but submit GPU work only through the last
+      // inertia and point-refinement frames. Streams wake the scene separately.
+      let drawUntil = 0;
+      let framesRemaining = 0;
+      const requestRender = () => {
+        drawUntil = performance.now() + 240;
+        framesRemaining = 2;
+      };
+      const markUserNavigation = () => { initialFrame.current.used = true; requestRender(); };
       function userNavigation<Args extends unknown[]>(action: (...args: Args) => void) {
         return (...args: Args) => {
           markUserNavigation();
           action(...args);
         };
       }
+      let reportedView = -1;
+      let reportedFrame: ReturnType<typeof navigation.getFrame> | undefined;
+      let reportedMode: number | undefined;
       const render = () => {
         if (failed) return;
         try {
+          if (!framesRemaining && performance.now() >= drawUntil && !runtimeRef.current?.physics
+            && !runtimeRef.current?.references?.repainting) return;
+          if (framesRemaining) framesRemaining--;
           currentScene.render();
           const camera = navigation.camera;
+          const view = camera.getViewMatrix().updateFlag;
+          const frame = navigation.getFrame();
+          if (reportedFrame === frame && reportedView === view && reportedMode === camera.mode) return;
+          requestRender();
+          reportedView = view;
+          reportedFrame = frame;
+          reportedMode = camera.mode;
           const state = JSON.stringify({
             mode: camera.mode === Camera.ORTHOGRAPHIC_CAMERA ? "plan" : "3d",
             radius: camera.radius,
@@ -133,7 +167,7 @@ export function TwinScene({
         }
       };
       const navigation = createTwinCamera(scene, {
-        resize: () => currentEngine.resize(),
+        resize: () => { currentEngine.resize(); requestRender(); },
         setActive(nextActive) {
           active = nextActive;
           syncActivity();
@@ -146,12 +180,14 @@ export function TwinScene({
         if (runtimeRef.current) {
           runtimeRef.current.active = visible;
           runtimeRef.current.imagery?.setActive(visible);
+          runtimeRef.current.raster?.setActive(visible);
           runtimeRef.current.terrain?.setActive(visible);
           runtimeRef.current.references?.setActive(visible);
           runtimeRef.current.pointCloud?.setActive(visible);
           runtimeRef.current.objectInteractions.setActive(visible);
         }
         if (visible) {
+          requestRender();
           currentEngine.resize();
           navigation.camera.attachControl(false, false, 0);
           currentEngine.runRenderLoop(render);
@@ -161,16 +197,17 @@ export function TwinScene({
       const sky = createTwinSky(scene, navigation.camera, () => {
         const runtime = runtimeRef.current;
         return !runtime?.pointCloudVisible || runtime.imageryVisible;
-      });
+      }, () => weatherRef.current, navigation.controller.getCenter, lighting.current!);
       const grid = createReferenceGrid(scene, navigation.camera);
       const network = createNetworkLayer(scene, navigation);
       const objectInteractions = createObjectInteractions(canvas, scene, navigation, network,
         () => runtimeRef.current?.pointCloud ?? null, () => interactionOptions.current);
       navigation.controller.focusLocation(DEFAULT_TWIN_VIEW_LOCATION);
-      runtimeRef.current = { scene, navigation, grid, network, objectInteractions, pointCloud: null, imagery: null, references: null, physics: null, terrain: null, active: true, imageryVisible: false, pointCloudVisible: false };
+      runtimeRef.current = { scene, requestRender, navigation, grid, network, objectInteractions, pointCloud: null, imagery: null, references: null, physics: null, terrain: null, active: true, imageryVisible: false, pointCloudVisible: false };
       const imageryObserver = scene.onBeforeRenderObservable.add(() => {
         runtimeRef.current?.terrain?.update();
         runtimeRef.current?.imagery?.update();
+        runtimeRef.current?.raster?.update();
         runtimeRef.current?.references?.update();
         runtimeRef.current?.network.update();
         runtimeRef.current?.pointCloud?.update();
@@ -205,10 +242,16 @@ export function TwinScene({
       document.addEventListener("visibilitychange", syncActivity);
       const observer = new ResizeObserver(() => navigation.controller.resize());
       observer.observe(canvas);
+      const redrawEvents = ["pointermove", "pointerleave", "pointerup", "pointercancel", "webglcontextrestored"];
+      for (const event of redrawEvents) canvas.addEventListener(event, requestRender);
+      const sunTimer = window.setInterval(() => {
+        if (weatherRef.current?.mode === "auto") requestRender();
+      }, 60_000);
       cleanup = () => {
         runtimeRef.current?.physics?.dispose();
         runtimeRef.current?.terrain?.dispose();
         runtimeRef.current?.imagery?.dispose();
+        runtimeRef.current?.raster?.dispose();
         runtimeRef.current?.references?.dispose();
         objectInteractions.dispose();
         runtimeRef.current?.network.dispose();
@@ -216,6 +259,8 @@ export function TwinScene({
         currentScene.onBeforeRenderObservable.remove(imageryObserver);
         runtimeRef.current = null;
         observer.disconnect();
+        window.clearInterval(sunTimer);
+        for (const event of redrawEvents) canvas.removeEventListener(event, requestRender);
         reducedMotion.removeEventListener("change", updateMotion);
         canvas.removeEventListener("dblclick", doubleClick);
         canvas.removeEventListener("contextmenu", preventMenu);
@@ -233,6 +278,16 @@ export function TwinScene({
       const controller = navigation.controller;
       callbacks.current.onReady({
         ...controller,
+        setViewMode: userNavigation(controller.setViewMode),
+        groundElevation: (lon, lat) => {
+          const runtime = runtimeRef.current;
+          const regional = runtime?.terrain?.sample(lon, lat);
+          return runtime?.surveyGround ? surveyGroundHeight(runtime.surveyGround, lon, lat, regional) ?? regional : regional;
+        },
+        pose: navigation.pose,
+        restorePose: userNavigation(navigation.restorePose),
+        treeCenter: network.treeCenter,
+        overlay: createGroundOverlay(canvas, currentScene, navigation, () => runtimeRef.current?.surface, requestRender),
         focusBounds: userNavigation(controller.focusBounds),
         focusLocation: userNavigation(controller.focusLocation),
         resetView: userNavigation(controller.resetView),
@@ -283,8 +338,11 @@ export function TwinScene({
     const runtime = runtimeRef.current;
     if (!runtime) return;
     const publish = (status: import("./point-cloud/point-cloud-layer").PointCloudStatus) => {
+      runtime.requestRender();
       if (canvasRef.current) canvasRef.current.dataset.pointCloudState = JSON.stringify(status);
       runtime.pointCloudVisible = status.loaded > 0 && status.phase !== "disabled";
+      runtime.imagery?.setSurveyContext(runtime.pointCloudVisible);
+      runtime.network.setCapturedSurvey(runtime.pointCloudVisible && status.phase !== "error" ? pointCloudDataset : null);
       runtime.grid.setImageryVisible(runtime.imageryVisible || runtime.pointCloudVisible);
       if (pointCloudDataset && status.center) {
         publishedSurvey.current = { dataset: pointCloudDataset, center: status.center };
@@ -326,6 +384,10 @@ export function TwinScene({
   }, [objectOffsets]);
 
   useEffect(() => {
+    runtimeRef.current?.network.setSelected(selectedObject?.id);
+  }, [selectedObject?.id]);
+
+  useEffect(() => {
     runtimeRef.current?.network.setMeasurement(measurement);
   }, [measurement]);
 
@@ -342,6 +404,7 @@ export function TwinScene({
     const runtime = runtimeRef.current;
     if (!runtime) return;
     const publish = (status: ImageryStatus) => {
+      runtime.requestRender();
       if (canvasRef.current) canvasRef.current.dataset.terrainState = JSON.stringify({
         ...status, elevation: runtime.navigation.controller.getCenter().elevation,
       });
@@ -367,9 +430,49 @@ export function TwinScene({
     const flat = () => basemap === "none" ? undefined : runtime.navigation.getFrame().origin.elevation;
     const surface = surveyGround ? createSurveyTerrain(surveyGround, runtime.terrain, flat) : runtime.terrain ?? undefined;
     runtime.surface = surface;
+    // Never report the visual flat background as sampled ground.
+    runtime.surveyGround = surveyGround;
     runtime.network.setSurfaceHeight(surface ?? (basemap === "none" ? undefined : { revision: 0, sample: flat }));
     runtime.navigation.setSurfaceHeight(terrainEnabled ? surface?.sample : undefined);
   }, [terrainEnabled, surveyGround, basemap]);
+
+  useEffect(() => {
+    opacityRef.current = rasterOpacity;
+    runtimeRef.current?.raster?.setOpacity(rasterOpacity);
+  }, [rasterOpacity]);
+
+  useEffect(() => {
+    const runtime = runtimeRef.current;
+    if (!runtime || !raster) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    callbacks.current.onRasterStatus?.("loading");
+    void import("../digital-twin-raster").then(async ({ loadRaster }) => {
+      if (signal.aborted) return;
+      const { read, gradient } = await loadRaster(raster, signal);
+      if (signal.aborted) return;
+      runtime.raster = createTiledLayer(runtime.scene, runtime.navigation,
+        { minZoom: 0, maxZoom: 22, tileSize: 256 },
+        status => { runtime.requestRender(); callbacks.current.onRasterStatus?.(status.phase); }, runtime.surface,
+        async (tile, cancellation) => {
+          const rgba = await read(tile, cancellation);
+          if (!rgba || cancellation.aborted || signal.aborted) return null;
+          const texture = RawTexture.CreateRGBATexture(rgba, 256, 256, runtime.scene, true, true);
+          texture.hasAlpha = true;
+          texture.wrapU = texture.wrapV = RawTexture.CLAMP_ADDRESSMODE;
+          return texture;
+        }, true);
+      runtime.requestRender();
+      runtime.raster.setOpacity(opacityRef.current);
+      runtime.raster.setActive(runtime.active);
+      callbacks.current.onRasterLegend?.(gradient);
+    }).catch(() => { if (!signal.aborted) callbacks.current.onRasterStatus?.("error"); });
+    return () => {
+      controller.abort();
+      runtime.raster?.dispose();
+      runtime.raster = undefined;
+    };
+  }, [raster, terrainEnabled, surveyGround, basemap]);
 
   useEffect(() => {
     if (terrainRetryGeneration > 0) runtimeRef.current?.terrain?.retry();
@@ -379,6 +482,7 @@ export function TwinScene({
     const runtime = runtimeRef.current;
     if (!runtime) return;
     const publish = (status: ImageryStatus) => {
+      runtime.requestRender();
       // Only public counters are exposed for QA; provider URLs never enter the DOM.
       if (canvasRef.current) canvasRef.current.dataset.imageryState = JSON.stringify({
         phase: status.phase, loaded: status.loaded, pending: status.pending, failed: status.failed,
@@ -395,6 +499,7 @@ export function TwinScene({
     }
     const imagery = createImageryLayer(runtime.scene, runtime.navigation, imagerySource, publish, runtime.surface);
     runtime.imagery = imagery;
+    imagery.setSurveyContext(runtime.pointCloudVisible);
     imagery.setActive(runtime.active);
     if (runtime.active) imagery.update();
     return () => {
@@ -410,6 +515,7 @@ export function TwinScene({
     const runtime = runtimeRef.current;
     if (!runtime) return;
     const publish = (status: ImageryStatus) => {
+      runtime.requestRender();
       if (canvasRef.current) canvasRef.current.dataset.referenceState = JSON.stringify(status);
       callbacks.current.onReferenceStatus?.(status);
       if (basemap === "map") {
@@ -420,7 +526,9 @@ export function TwinScene({
       }
     };
     if (!referenceSource || basemap === "none") { publish({ phase: "disabled", loaded: 0, pending: 0, failed: 0 }); return; }
-    const references = createReferenceLayer(runtime.scene, runtime.navigation, referenceSource, referenceStyle.current, publish, runtime.surface);
+    const overlay = createGroundOverlay(canvasRef.current!, runtime.scene, runtime.navigation, () => runtime.surface);
+    const references = createReferenceLayer(runtime.scene, runtime.navigation, referenceSource, referenceStyle.current,
+      labelCanvas.current!, overlay, publish, runtime.surface);
     runtime.references = references;
     references.setActive(runtime.active);
     if (runtime.active) references.update();
@@ -430,7 +538,7 @@ export function TwinScene({
   useEffect(() => {
     runtimeRef.current?.references?.setStyle(referenceStyle.current);
     if (canvasRef.current) canvasRef.current.dataset.referenceSettings = JSON.stringify(referenceSettings);
-  }, [referenceSettings, theme]);
+  }, [referenceSettings, theme, visualizationMode]);
 
   useEffect(() => { if (referenceRetryGeneration > 0) runtimeRef.current?.references?.retry(); }, [referenceRetryGeneration]);
 
@@ -491,23 +599,50 @@ export function TwinScene({
   }, [physicsTestGeneration, regionId]);
 
   useEffect(() => {
+    const runtime = runtimeRef.current;
+    runtime?.imagery?.setSurveyContext(runtime.pointCloudVisible, visualizationMode, theme === "dark");
+    runtime?.network.setShadowsVisible(basemap !== "none" && visualizationMode !== "engineering");
+  }, [visualizationMode, theme, imagerySource, terrainEnabled, basemap, surveyGround]);
+
+  useEffect(() => {
+    runtimeRef.current?.pointCloud?.setPresentation(visualizationMode, rawPoints);
+  }, [visualizationMode, rawPoints, pointCloudDataset, groundKey]);
+
+  useEffect(() => {
+    if (canvasRef.current) runtimeRef.current?.network.setReview(riskReview, tokenColor(canvasRef.current, "--dt-risk-review"));
+  }, [riskReview, theme]);
+
+  useEffect(() => {
     if (canvasRef.current) runtimeRef.current?.grid.updateTheme(canvasRef.current);
     runtimeRef.current?.physics?.updateTheme();
+    const engineering = visualizationMode === "engineering";
+    const risk = visualizationMode === "risk";
     if (canvasRef.current) runtimeRef.current?.network.setColors(
-      tokenColor(canvasRef.current, "--dt-survey-pole"), tokenColor(canvasRef.current, "--dt-survey-conductor"), tokenColor(canvasRef.current, "--dt-survey-tree"),
-      tokenColor(canvasRef.current, "--dt-survey-tree-trunk"),
+      tokenColor(canvasRef.current, engineering ? "--dt-engineering-pole" : "--dt-survey-pole"),
+      tokenColor(canvasRef.current, engineering ? "--dt-engineering-conductor" : risk ? "--dt-risk-context" : "--dt-survey-conductor"),
+      tokenColor(canvasRef.current, "--dt-survey-tree"),
+      tokenColor(canvasRef.current, "--dt-survey-tree-trunk"), tokenColor(canvasRef.current, "--foreground"),
+      engineering ? 4 : 2.6,
     );
     if (canvasRef.current) runtimeRef.current?.network.setMeasurementColor(tokenColor(canvasRef.current, "--primary"));
     if (canvasRef.current) runtimeRef.current?.objectInteractions.setColors(tokenColor(canvasRef.current, "--primary"), tokenColor(canvasRef.current, "--foreground"));
-  }, [theme]);
+  }, [theme, visualizationMode]);
 
-  return <canvas
+  useEffect(() => { runtimeRef.current?.requestRender(); });
+
+  return <><canvas
     ref={canvasRef}
     data-testid="twin-scene"
+    data-visualization={visualizationMode}
+    data-point-style={rawPoints ? "raw" : "styled"}
+    data-review-spans={riskReview?.spans.length}
     data-measured-assets={measurement?.assetIds.join(" ")}
     data-network-state={JSON.stringify({ phase: assetPhase, visibility: surveyVisibility, trees: networkAssets.filter(asset => asset.kind === "tree").length, poles: networkAssets.filter(asset => asset.kind === "power_pole").length, lines: networkAssets.filter(asset => asset.kind === "power_line").length })}
     tabIndex={0}
     aria-label="Digital twin scene. Select an object to inspect it. Drag empty space to pan; right-drag or Ctrl-drag to rotate and tilt; scroll or double-click to zoom. Arrow keys pan, Shift and arrows orbit, plus and minus zoom, N resets north."
     className={`block h-full w-full touch-none bg-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring ${theme === "dark" ? "dark" : "theme-light"} ${className}`}
-  />;
+  />
+    <div ref={lighting} aria-hidden="true" className="pointer-events-none absolute inset-0" />
+    <canvas ref={labelCanvas} aria-hidden="true" data-testid="twin-labels" className="pointer-events-none absolute inset-0 size-full" />
+  </>;
 }

@@ -43,7 +43,9 @@ function pointTile(crowns: boolean): Buffer {
   for (let y = -10; y <= 10; y++) for (let x = -10; x <= 10; x++, index++) {
     const coordinate = ecef(longitude + x * 0.000025, latitude + y * 0.00002, elevation);
     coordinate.forEach((value, axis) => buffer.writeFloatLE(value - rtc[axis], 28 + json.length + index * 12 + axis * 4));
-    Buffer.from(crowns ? [0, 255, 255] : [255, 0, 255]).copy(buffer, 28 + json.length + pointCount * 12 + index * 3);
+    // Both views contain identical white highlights alongside saturated samples.
+    const rgb = index % 4 === 0 ? [255, 255, 255] : crowns ? [0, 255, 255] : [255, 0, 255];
+    Buffer.from(rgb).copy(buffer, 28 + json.length + pointCount * 12 + index * 3);
   }
   return buffer;
 }
@@ -105,7 +107,7 @@ async function installSurvey(page: Page, options: { failTiles?: boolean; withAss
     } } });
   });
   await page.emulateMedia({ colorScheme: "light", reducedMotion: "reduce" });
-  return { requests, recover: () => { failed = false; } };
+  return { requests, descriptor, recover: () => { failed = false; } };
 }
 
 async function focusSurvey(page: Page) {
@@ -181,7 +183,7 @@ async function centerAssetWithoutInspector(page: Page, id: string, title: string
 
 const groundControl = (page: Page) => page.getByRole("menuitemcheckbox", { name: "Include ground scan", exact: true });
 
-test("a published survey frames once with the surface clear of imported elevations", async ({ page }) => {
+test("a published survey frames once and preserves the chosen basemap", async ({ page }) => {
   await installSurvey(page);
   await page.goto("/regions/golden-co/live");
   await expect.poll(async () => (await cameraState(page)).target?.elevation).toBeCloseTo(manifestCenterElevation, 3);
@@ -199,8 +201,11 @@ test("a published survey frames once with the surface clear of imported elevatio
   })).toBeLessThan(50);
   await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
   await page.getByRole("button", { name: "Map surface", exact: true }).click();
-  await expect(page.getByRole("menuitemradio", { name: "No basemap", exact: true })).toBeChecked();
-  await page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true }).click();
+  await expect(page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true })).toBeChecked();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Full extent", exact: true }).click();
+  await page.getByRole("button", { name: "Isolate", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Show map", exact: true })).toBeVisible();
   const zoom = (await cameraState(page)).radius;
   await page.getByRole("button", { name: "Zoom in", exact: true }).click();
   await expect.poll(async () => (await cameraState(page)).radius).toBeLessThan(zoom);
@@ -211,7 +216,34 @@ test("a published survey frames once with the surface clear of imported elevatio
   await expect.poll(() => coloredPoints(page, "ground")).toBeGreaterThan(100);
   expect(await cameraState(page)).toEqual(movedCamera);
   await page.getByRole("button", { name: "Map surface", exact: true }).click();
-  await expect(page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true })).toBeChecked();
+  await expect(page.getByRole("menuitemradio", { name: "No basemap", exact: true })).toBeChecked();
+});
+
+test("the crown view suppresses white glare and the full RGB scan preserves the same white samples", async ({ page }) => {
+  await installSurvey(page);
+  await focusSurvey(page);
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  await page.getByRole("button", { name: "Isolate", exact: true }).click();
+  const whitePixels = () => page.getByTestId("twin-scene").evaluate(element => {
+    const canvas = element as HTMLCanvasElement;
+    const gl = canvas.getContext("webgl2")!;
+    return new Promise<number>(resolve => requestAnimationFrame(() => {
+      const pixels = new Uint8Array(canvas.width * canvas.height * 4);
+      gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      let white = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (Math.min(pixels[i], pixels[i + 1], pixels[i + 2]) > 220) white++;
+      }
+      resolve(white);
+    }));
+  });
+  await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
+  await expect.poll(whitePixels).toBe(0);
+  await page.getByRole("button", { name: "Map layers" }).click();
+  await groundControl(page).click();
+  await page.keyboard.press("Escape");
+  await expect.poll(() => coloredPoints(page, "ground")).toBeGreaterThan(100);
+  await expect.poll(whitePixels).toBeGreaterThan(100);
 });
 
 test("the RGB scan stays visible against satellite and elevated reference terrain", async ({ page }) => {
@@ -232,7 +264,7 @@ test("the RGB scan stays visible against satellite and elevated reference terrai
   await expect.poll(() => phase("data-imagery-state")).toBe("ready");
   await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
   await surface.click();
-  await page.getByRole("menuitemcheckbox", { name: "Terrain", exact: true }).click();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Terrain", exact: true })).toBeChecked();
   await page.keyboard.press("Escape");
   await expect.poll(() => phase("data-terrain-state")).toBe("ready");
   await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
@@ -252,14 +284,14 @@ test("published survey ground drives terrain height below the modeled canopy", a
   await page.route("https://s3.amazonaws.com/elevation-tiles-prod/**", route => route.fulfill({ contentType: "image/png", body: dem }));
   await page.goto("/regions/golden-co/live");
   await setImageryToken(page, "imagery-test");
-  await expect.poll(async () => (await cameraState(page)).target?.elevation).toBeCloseTo(manifestCenterElevation, 3);
+  await expect.poll(async () => (await surveyState(page)).center?.elevation).toBeCloseTo(manifestCenterElevation, 3);
   const surface = page.getByRole("button", { name: "Map surface", exact: true });
   const scene = page.getByTestId("twin-scene");
   const phase = async (attribute: string) => JSON.parse(await scene.getAttribute(attribute) ?? "{}").phase;
   await surface.click();
   await page.getByRole("menuitemradio", { name: "Satellite imagery", exact: true }).click();
   await surface.click();
-  await page.getByRole("menuitemcheckbox", { name: "Terrain", exact: true }).click();
+  await expect(page.getByRole("menuitemcheckbox", { name: "Terrain", exact: true })).toBeChecked();
   await page.keyboard.press("Escape");
   await expect.poll(() => phase("data-terrain-state")).toBe("ready");
   await expect.poll(() => phase("data-imagery-state")).toBe("ready");
@@ -379,18 +411,22 @@ test("scene objects expose source metadata and preview positions can be restored
   await expect(cloud.getByText("Scene scan points", { exact: true })).toBeVisible();
   await expect(cloud.getByText(String(pointCount), { exact: true })).toBeVisible();
   await expect(cloud.getByText("1,000", { exact: true })).toBeVisible();
-  await expect(cloud.locator("[data-slot=card]")).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(cloud).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+  await expect(cloud.getByRole("button", { name: "Reset position", exact: true })).toHaveCount(0);
   await cloud.getByRole("button", { name: "Move", exact: true }).click();
   const cameraBefore = await canvas.getAttribute("data-camera-state");
-  await page.mouse.move(centerX, centerY);
+  const dockedViewport = (await canvas.boundingBox())!;
+  const dragCenterX = dockedViewport.x + dockedViewport.width / 2;
+  const dragCenterY = dockedViewport.y + dockedViewport.height / 2;
+  await page.mouse.move(dragCenterX, dragCenterY);
   await page.mouse.down();
-  await page.mouse.move(centerX + 30, centerY - 12, { steps: 5 });
+  await page.mouse.move(dragCenterX + 30, dragCenterY - 12, { steps: 5 });
   await page.mouse.up();
   await expect(cloud.getByText(/Preview offset/)).toBeVisible();
   expect(await canvas.getAttribute("data-camera-state")).toBe(cameraBefore);
   await cloud.getByRole("button", { name: "Reset position", exact: true }).click();
   await expect(cloud.getByText("Imported position")).toBeVisible();
-  await page.mouse.click(centerX - viewport.width / 3, viewport.y + viewport.height / 5);
+  await page.mouse.click(dockedViewport.x + 100, dockedViewport.y + dockedViewport.height / 5);
   await expect(cloud).toBeHidden();
 
   const objects = page.getByRole("button", { name: "Scene objects", exact: true });
@@ -400,7 +436,9 @@ test("scene objects expose source metadata and preview positions can be restored
   await expect(page.getByRole("option", { name: /survey-pole-west/ })).toBeVisible();
   await page.keyboard.press("Enter");
   const pole = page.getByRole("complementary", { name: "survey-pole-west" });
-  await expect(pole.getByText("browser-test-survey")).toBeVisible();
+  await pole.getByRole("tab", { name: "Lineage", exact: true }).click();
+  await expect(pole.getByRole("tabpanel", { name: "Lineage", exact: true })).toBeVisible();
+  await expect(pole.getByText("browser-test-survey")).toBeInViewport();
   await pole.getByRole("button", { name: "Move", exact: true }).click();
   const up = pole.getByRole("spinbutton", { name: "Up offset (m)" });
   await up.fill("2.5");
@@ -410,10 +448,159 @@ test("scene objects expose source metadata and preview positions can be restored
   await objects.click();
   await page.getByRole("button", { name: "Reset all positions", exact: true }).click();
   await page.getByRole("option", { name: /survey-pole-west/ }).click();
-  await expect(pole.getByText("Imported position")).toBeVisible();
+  await expect(pole.getByRole("button", { name: "Reset position", exact: true })).toHaveCount(0);
 });
 
-test("asset relationships link supports and keep imported and preview gaps on a selected pair", async ({ page }) => {
+test("Data opens a different region’s survey in Live and ends the preview locally", async ({ page }) => {
+  const { descriptor } = await installSurvey(page);
+  const other = { ...fixtures.region, region_id: "other", name: "Other region" };
+  await page.route("**/api/digital-twin/access", route => route.fulfill({ json: {
+    subject_id: "survey-operator", display_name: "Survey operator", organization: { id: "test", name: "Test operations" },
+    roles: ["administrator"], capabilities: ["digital-twin", "administration"],
+    regions: [{ id: "golden-co", name: "Golden" }, { id: "other", name: other.name }],
+    most_recently_used_region_id: "other", saved_start_location: "digital-twin",
+  } }));
+  await page.route(/\/api\/v1\/regions(?:\?|$)/, route => route.fulfill({ json: { items: [fixtures.region, other], next_cursor: null } }));
+  await page.route("**/api/v1/regions/other", route => route.fulfill({ json: other }));
+  await page.route("**/point-cloud-datasets/golden-lidar", route => route.fulfill({ json: descriptor }));
+  await page.goto("/regions/other/assets");
+  await page.getByRole("button", { name: "Data", exact: true }).click();
+  await page.getByRole("combobox", { name: "Administration region" }).click();
+  await page.getByRole("option", { name: new RegExp(fixtures.region.name) }).click();
+  await page.getByRole("tab", { name: "Datasets & surveys" }).click();
+  await page.getByRole("button", { name: "View selected dataset" }).click();
+  await expect(page).toHaveURL(/regions\/golden-co\/live$/);
+  await expect(page.getByText(/Golden recipe12 fixture · Survey preview/)).toBeVisible();
+  await expect(page.getByText("Version recipe12 · Crowns only")).toBeVisible();
+  await expect.poll(async () => (await surveyState(page)).loaded).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "End preview" }).click();
+  await expect(page.getByText(/Survey preview/)).toHaveCount(0);
+  await expect.poll(async () => (await surveyState(page)).loaded).toBeGreaterThan(0);
+});
+
+test("Live links conductor physics to the corresponding asset", async ({ page }) => {
+  await installSurvey(page, { withAssets: true });
+  await focusSurvey(page);
+  await page.getByRole("button", { name: "Open live physics calculations" }).click();
+  await expect(page.getByText("Live conductor physics")).toBeVisible();
+  await page.getByRole("button", { name: "Measured span", exact: true }).click();
+  await expect(page).toHaveURL(/assets.*survey-span/);
+});
+
+test("the inspector identifies older calculations and failures without leaving the selected line", async ({ page }) => {
+  await installSurvey(page, { withAssets: true });
+  const lineage = {
+    tick: 9, line_snapshot: 3, weather_version: "2025-01-01T00:00:00Z", weather_source_ref: "weather-1",
+    feature_contract_version: "power-line-v1", model_version: "model-1", model_checksum: "a".repeat(64),
+    cached_from_tick: null, routing_reason: null, solver_version: "solver-2", surrogate_confidence: null,
+  };
+  const results = surveyAssets.map(asset => {
+    if (asset.kind !== "power_line") return asset;
+    const latest_physics = asset.asset_id === "survey-span" ? {
+      ...lineage, status: "succeeded", source: "fem", wind_speed_mps: 18.4, midspan_displacement_m: 1.2,
+      max_displacement_m: 1.5, max_displacement_position_m: 22.5,
+      collision_envelope_m: { min_x: 0, max_x: 45, min_y: -1.51, max_y: 1.51 },
+    } : { ...lineage, status: "failed", source: "failed", failure_kind: "non_convergent" };
+    return { ...asset, latest_physics };
+  });
+  await page.route("**/api/v1/regions/golden-co/assets", route => route.fulfill({ json: results }));
+  await focusSurvey(page);
+  const inspect = async (id: string) => {
+    await page.getByRole("button", { name: "Scene objects" }).click();
+    await page.getByRole("combobox", { name: "Search scene objects" }).fill(id);
+    await page.getByRole("option", { name: /Measured/ }).click();
+  };
+  await inspect("survey-span");
+  const span = page.getByRole("complementary", { name: "Measured span" });
+  await expect(span.getByText("Completed · Older weather")).toBeVisible();
+  await expect(span.getByText("1.500 m")).toBeVisible();
+  await inspect("survey-fragment");
+  await expect(page.getByText("Did not converge")).toBeVisible();
+  await expect(page.getByText("1.500 m")).toHaveCount(0);
+  await expect(page.getByTestId("twin-scene")).toBeInViewport();
+});
+
+test("visualization and raw points preserve the selected span, camera and loaded survey", async ({ page }) => {
+  const { requests } = await installSurvey(page, { withAssets: true });
+  await focusSurvey(page);
+  const canvas = page.getByTestId("twin-scene");
+  const original = await canvas.elementHandle();
+  const picker = page.getByRole("button", { name: /^Visualization mode,/ });
+  const switchTo = async (name: string) => {
+    await picker.click();
+    await page.getByRole("menuitemradio", { name, exact: true }).click();
+    await expect(canvas).toHaveAttribute("data-visualization", name.toLowerCase());
+  };
+  await expect.poll(async () => (await surveyState(page)).loaded).toBeGreaterThan(0);
+  await page.getByRole("button", { name: "Scene objects", exact: true }).click();
+  await page.getByRole("combobox", { name: "Search scene objects" }).fill("survey-span");
+  await page.getByRole("option", { name: /Measured span/ }).click();
+  const inspector = page.getByRole("complementary", { name: "Measured span", exact: true });
+  const controls = inspector.getByRole("region", { name: "Gap inspection" });
+  await expect(controls).toBeVisible();
+  const before = await cameraState(page);
+  const profile = inspector.getByRole("region", { name: "Conductor elevation profile" });
+  await profile.getByRole("slider").press("Home");
+  await expect(profile).toContainText("0 m along");
+  await profile.getByRole("slider").press("End");
+  await expect(profile.getByRole("slider")).toHaveAttribute("aria-valuenow", "64");
+  await expect.poll(() => cameraState(page)).toEqual(before);
+  const tileCount = requests.length;
+  await switchTo("Engineering");
+  await picker.click();
+  await page.getByRole("menuitemcheckbox", { name: "Raw LiDAR points" }).click();
+  await expect(canvas).toHaveAttribute("data-point-style", "raw");
+  await switchTo("Risk");
+  await expect(canvas).toHaveAttribute("data-review-spans", "0");
+  await expect(controls.getByRole("radio", { name: "Clearance" })).toBeChecked();
+  await controls.getByRole("radio", { name: "Fall arc" }).click();
+  await expect(controls.getByRole("radio", { name: "Fall arc" })).toBeChecked();
+  await switchTo("Realistic");
+  await expect(canvas).toHaveAttribute("data-measured-assets", "asset:survey-span asset:survey-tree-1");
+  await expect(inspector).toBeVisible();
+  await expect.poll(() => cameraState(page)).toEqual(before);
+  expect(await original!.evaluate(element => element.isConnected)).toBe(true);
+  expect(requests).toHaveLength(tileCount);
+});
+
+test("risk review ranks nearby crowns and opens their clearance by keyboard", async ({ page }) => {
+  await installSurvey(page, { withAssets: true });
+  await page.route("**/api/v1/regions/golden-co/assets", route => route.fulfill({ json: [
+    ...networkAssets,
+    { ...surveyAssets.at(-1), location: { lon: longitude, lat: latitude },
+      segmentation: { bounds: [-105.25001, 39.74999, 1704, -105.24999, 39.75001, 1706], point_count: 20 } },
+  ] }));
+  await focusSurvey(page);
+  const canvas = page.getByTestId("twin-scene");
+  await page.getByRole("button", { name: /^Visualization mode,/ }).press("Enter");
+  await page.getByRole("menuitemradio", { name: "Risk" }).press("Enter");
+  await page.getByRole("button", { name: /^Risk review,/ }).press("Enter");
+  const panel = page.getByRole("dialog", { name: "Risk review" });
+  await expect(panel).toBeVisible();
+  const slider = panel.getByRole("slider");
+  await slider.press("Home");
+  await expect(canvas).toHaveAttribute("data-review-spans", "0");
+  await slider.press("End");
+  await expect(canvas).toHaveAttribute("data-review-spans", "2");
+  await panel.getByRole("button", { name: "Preview removal of Tree 1" }).first().click();
+  await expect(canvas).toHaveAttribute("data-review-spans", "0");
+  await expect(panel).toContainText("2 → 0 spans in range");
+  await panel.getByRole("button", { name: "Undo last" }).click();
+  await expect(canvas).toHaveAttribute("data-review-spans", "2");
+  await expect(panel.getByRole("button", { name: /^Inspect / }).first()).toHaveAccessibleName(/^Inspect Measured wire fragment, Tree 1/);
+  await panel.getByRole("button", { name: /^Inspect Measured span, Tree 1/ }).press("Enter");
+  await expect(panel).toBeHidden();
+  await expect(canvas).toHaveAttribute("data-measured-assets", "asset:survey-span asset:survey-tree-1");
+  const controls = page.getByRole("region", { name: "Gap inspection" });
+  await expect(controls.getByRole("radio", { name: "Clearance" })).toBeChecked();
+  await expect(controls.getByRole("slider")).toHaveAttribute("aria-valuenow", "15");
+  await controls.getByRole("slider").press("Home");
+  await expect(canvas).toHaveAttribute("data-review-spans", "0");
+  await expect(page.getByRole("button", { name: /^Risk review,/ })).toContainText("0 spans");
+});
+
+test("related assets link supports and compare gaps only when a preview changes them", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   await installSurvey(page, { withAssets: true });
   await focusSurvey(page);
   const canvas = page.getByTestId("twin-scene");
@@ -424,62 +611,85 @@ test("asset relationships link supports and keep imported and preview gaps on a 
   await page.getByRole("button", { name: "Scene objects", exact: true }).click();
   await page.getByRole("combobox", { name: "Search scene objects" }).fill("survey-span");
   await page.getByRole("option", { name: /Measured span/ }).click();
+  await expect(span).toHaveCSS("width", "376px");
+  await expect(span.getByText("Calculation", { exact: true })).toBeVisible();
+  await expect(span.getByText("Pending", { exact: true })).toBeVisible();
+  await expect(span.getByText("Visual estimate", { exact: true })).toBeVisible();
+  const resize = span.getByRole("separator", { name: "Resize scene inspector" });
+  await resize.press("End");
+  await expect(span).toHaveCSS("width", "480px");
+  expect((await canvas.boundingBox())!.width).toBeGreaterThanOrEqual(640);
+  await resize.press("Home");
+  await expect(span).toHaveCSS("width", "320px");
+  const divider = (await resize.boundingBox())!;
+  const dividerX = divider.x + divider.width / 2;
+  const dividerY = divider.y + divider.height / 2;
+  await page.mouse.move(dividerX, dividerY);
+  await page.mouse.down();
+  await page.mouse.move(dividerX - 56, dividerY, { steps: 4 });
+  await page.mouse.up();
+  await expect(span).toHaveCSS("width", "376px");
+  await span.getByRole("button", { name: "Collapse scene inspector" }).click();
+  await expect(span).toHaveCSS("width", "44px");
+  const expand = span.getByRole("button", { name: "Expand scene inspector" });
+  await expect(expand).toBeFocused();
+  await expand.press("Enter");
+  await expect(span).toHaveCSS("width", "376px");
+  const summary = span.getByRole("tab", { name: "Summary", exact: true });
+  await expect(summary).toHaveAttribute("aria-selected", "true");
+  await expect(span.getByRole("heading", { name: "Network connections" })).toBeHidden();
+  await summary.press("ArrowRight");
+  await expect(span.getByRole("tab", { name: "Evidence", exact: true })).toBeFocused();
+  await expect(span.getByRole("tabpanel", { name: "Evidence", exact: true })).toBeVisible();
+  await expect(span.getByRole("tabpanel", { name: "Summary", exact: true })).toBeHidden();
   await expect(span.getByText("Supporting pole", { exact: true })).toHaveCount(2);
   await expect(span.getByRole("button", { name: "Inspect survey-pole-east", exact: true })).toBeVisible();
   await span.getByRole("button", { name: "Inspect survey-pole-west", exact: true }).press("Enter");
-  await expect(westPole.getByText("Attached span", { exact: true })).toBeVisible();
   await expect(westPole.getByRole("heading", { name: "survey-pole-west", exact: true })).toBeFocused();
   await expect.poll(async () => (await cameraState(page)).target?.longitude).toBeCloseTo(-105.2504, 5);
   await westPole.getByRole("button", { name: "Move", exact: true }).click();
   await expect(westPole.getByText("Attached conductor ends follow the pole.")).toBeVisible();
+  await westPole.getByRole("tab", { name: "Evidence", exact: true }).click();
+  await expect(westPole.getByRole("button", { name: /^Measure/ })).toHaveCount(0);
+  await expect(westPole.getByText("Attached span", { exact: true })).toBeVisible();
   await westPole.getByRole("button", { name: "Inspect Measured span", exact: true }).click();
-  await expect(span.getByText("Gaps are estimated from crown bounds.")).toBeVisible();
+  const spanRelated = span.getByRole("tab", { name: "Evidence", exact: true });
+  await spanRelated.click();
+  await expect(span.getByText("Gap estimates use crown bounds. Wire gaps follow the displayed curve.")).toBeVisible();
 
-  const measureTree = span.getByRole("button", { name: "Measure Tree 1", exact: true });
-  const pair = span.getByRole("listitem").filter({ has: page.getByRole("button", { name: "Measure Tree 1", exact: true }) });
-  const imported = pair.getByText("Imported gap", { exact: true }).locator("..").getByRole("definition");
-  const preview = pair.getByText("Preview gap", { exact: true }).locator("..").getByRole("definition");
-  const gap = "41.81 m";
-  await expect(imported).toHaveText(gap);
-  await expect(preview).toHaveText(gap);
-  await expect(measureTree).toHaveAttribute("aria-pressed", "true");
+  const inspectTree = span.getByRole("button", { name: "Inspect Tree 1", exact: true });
+  const gap = "42.13 m";
+  await expect(inspectTree).toHaveAccessibleDescription(`${gap} gap`);
+  await expect(span.getByRole("button", { name: /^Measure/ })).toHaveCount(0);
   const pairIds = "asset:survey-span asset:survey-tree-1";
   await expect(canvas).toHaveAttribute("data-measured-assets", pairIds);
   await expect.poll(async () => (await cameraState(page)).target?.longitude).toBeCloseTo(-105.24999, 6);
-  const framed = await cameraState(page);
-
-  await measureTree.press("Space");
-  await expect(measureTree).toHaveAttribute("aria-pressed", "false");
-  await expect(canvas).not.toHaveAttribute("data-measured-assets", /.+/);
-  await measureTree.press("Enter");
-  await expect(measureTree).toHaveAttribute("aria-pressed", "true");
-  await expect(canvas).toHaveAttribute("data-measured-assets", pairIds);
-  expect(await cameraState(page)).toEqual(framed);
 
   await span.getByRole("button", { name: "Move", exact: true }).click();
   const up = span.getByRole("spinbutton", { name: "Up offset (m)" });
   await up.fill("10");
   await up.press("Enter");
-  await expect(preview).not.toHaveText(gap);
-  await expect(imported).toHaveText(gap);
+  await spanRelated.click();
+  await expect(inspectTree).toHaveAccessibleDescription(/m preview · 42\.13 m imported/);
   await expect(canvas).toHaveAttribute("data-measured-assets", pairIds);
   await span.getByRole("button", { name: "Reset position", exact: true }).click();
-  await expect(preview).toHaveText(gap);
+  await expect(span.getByRole("button", { name: "Done", exact: true })).toBeFocused();
+  await spanRelated.click();
+  await expect(inspectTree).toHaveAccessibleDescription(`${gap} gap`);
 
   await page.getByRole("button", { name: "Map layers", exact: true }).click();
-  const trees = page.getByRole("menuitemcheckbox", { name: "Segmented trees", exact: true });
+  const trees = page.getByRole("menuitemcheckbox", { name: "Trees", exact: true });
   await trees.click();
   await expect(trees).not.toBeChecked();
   await page.keyboard.press("Escape");
   await expect(canvas).not.toHaveAttribute("data-measured-assets", /.+/);
-  await expect(measureTree).toHaveAttribute("aria-pressed", "false");
-  await measureTree.press("Enter");
-  await expect(canvas).toHaveAttribute("data-measured-assets", pairIds);
-  await span.getByRole("button", { name: "Inspect Tree 1", exact: true }).click();
+  await inspectTree.click();
+  const treeRelated = tree.getByRole("tab", { name: "Evidence", exact: true });
+  await treeRelated.click();
   await expect(tree.getByRole("heading", { name: "Nearby assets", exact: true })).toBeVisible();
-  const measureEastPole = tree.getByRole("button", { name: "Measure survey-pole-east", exact: true });
-  await expect(measureEastPole).toHaveAttribute("aria-pressed", "true");
-  await expect(tree.getByRole("button", { name: "Measure Measured span", exact: true })).toBeVisible();
+  const inspectEastPole = tree.getByRole("button", { name: "Inspect survey-pole-east", exact: true });
+  await expect(inspectEastPole).toBeVisible();
+  await expect(tree.getByRole("button", { name: "Inspect Measured span", exact: true })).toBeVisible();
   await expect.poll(async () => (await cameraState(page)).target?.longitude).toBeCloseTo(-105.24968, 6);
 
   await tree.getByRole("button", { name: "Move", exact: true }).click();
@@ -487,11 +697,18 @@ test("asset relationships link supports and keep imported and preview gaps on a 
   const east = tree.getByRole("spinbutton", { name: "East offset (m)" });
   await east.fill("-62");
   await east.press("Enter");
-  await expect(tree.getByRole("button", { name: "Measure survey-pole-west", exact: true })).toBeVisible();
-  await expect(measureEastPole).toHaveAttribute("aria-pressed", "true");
+  await treeRelated.click();
+  const inspectWestPole = tree.getByRole("button", { name: "Inspect survey-pole-west", exact: true });
+  await expect(inspectWestPole).toBeVisible();
+  await expect(inspectEastPole).toHaveAccessibleDescription(/preview.*imported/);
   await expect(canvas).toHaveAttribute("data-measured-assets", "asset:survey-tree-1 asset:survey-pole-east");
   await tree.getByRole("button", { name: "Reset position", exact: true }).click();
-  await expect(tree.getByRole("button", { name: "Measure survey-pole-west", exact: true })).toHaveCount(0);
+  await treeRelated.click();
+  await expect(inspectWestPole).toHaveCount(0);
+  await page.setViewportSize({ width: 390, height: 725 });
+  const tabs = tree.getByRole("tablist", { name: "Inspector sections" });
+  await expect(tabs).toBeInViewport();
+  await expect(tabs.getByRole("tab")).toHaveText(["Summary", "Evidence", "Lineage"]);
 });
 
 test("hover highlights a visible asset without selecting it and clears on leave or hide", async ({ page }) => {
@@ -531,12 +748,18 @@ test("hover highlights a visible asset without selecting it and clears on leave 
   await expect(inspector).toBeVisible();
   await expect(hoverName).toBeHidden();
   await inspector.getByRole("button", { name: "Move", exact: true }).click();
-  await page.mouse.move(x, y);
+  const dockedViewport = (await canvas.boundingBox())!;
+  const dockedX = dockedViewport.x + dockedViewport.width / 2;
+  const dockedY = dockedViewport.y + dockedViewport.height / 2;
+  await page.mouse.move(dockedX + 18, dockedY);
   await expect(canvas).toHaveCSS("cursor", "grab");
   await page.mouse.down();
   await expect(canvas).toHaveCSS("cursor", "grabbing");
   await expect(hoverName).toBeHidden();
+  await page.mouse.move(dockedX + 42, dockedY - 8, { steps: 5 });
   await page.mouse.up();
+  await expect(inspector.getByText(/Preview offset/)).toBeVisible();
+  expect(await cameraState(page)).toEqual(camera);
 
   await inspector.getByRole("button", { name: "Close scene properties" }).click();
   await layers.click();
@@ -556,7 +779,7 @@ test("tree bounds render only when opted in and when segmented trees are visible
   await centerAssetWithoutInspector(page, "survey-tree-1", "Tree 1");
   await expect.poll(() => coloredPoints(page, "crowns")).toBeGreaterThan(100);
   const layers = page.getByRole("button", { name: "Map layers", exact: true });
-  const trees = page.getByRole("menuitemcheckbox", { name: "Segmented trees", exact: true });
+  const trees = page.getByRole("menuitemcheckbox", { name: "Trees", exact: true });
   const bounds = page.getByRole("menuitemcheckbox", { name: "Tree bounding boxes", exact: true });
   const camera = await cameraState(page);
   await layers.click();
@@ -637,4 +860,47 @@ test("region changes dispose survey points and retain the native canvas", async 
   await expect.poll(async () => (await surveyState(page)).phase).toBe("disabled");
   await expect.poll(() => coloredPoints(page, "crowns")).toBe(0);
   await expect(canvas).toHaveAttribute("data-region-identity", "original");
+});
+
+test("camera tools save and restore a view, export a PNG and leave focus without remounting", async ({ page }) => {
+  await installSurvey(page);
+  await focusSurvey(page);
+  const canvas = page.getByTestId("twin-scene");
+  const node = await canvas.elementHandle();
+  // Count actual framebuffer clears after the survey settles. The browser
+  // still runs RAF callbacks while the WebGL scene is resting.
+  await expect.poll(async () => (await surveyState(page)).phase).toBe("ready");
+  await expect.poll(() => canvas.evaluate(element => new Promise<number>(resolve => {
+    const gl = (element as HTMLCanvasElement).getContext("webgl2")!;
+    const clear = gl.clear;
+    let draws = 0;
+    gl.clear = mask => { draws++; clear.call(gl, mask); };
+    window.setTimeout(() => {
+      gl.clear = clear;
+      resolve(draws);
+    }, 350);
+  }))).toBe(0);
+  const tools = page.getByRole("button", { name: "Camera tools and saved views" });
+  const before = await cameraState(page);
+  await tools.click();
+  await page.getByRole("textbox", { name: "View name" }).fill("Feeder overview");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("button", { name: "Ground view", exact: true }).click();
+  await expect.poll(async () => (await cameraState(page)).radius).toBe(16);
+  await tools.click();
+  await page.getByRole("button", { name: "Feeder overview", exact: true }).click();
+  await expect.poll(() => cameraState(page)).toEqual(before);
+  await canvas.press("f");
+  await expect(tools).toBeHidden();
+  await expect(page.getByRole("navigation", { name: "Map controls" })).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(tools).toBeVisible();
+  await expect(canvas).toBeVisible();
+  expect(await node!.evaluate(element => element.isConnected)).toBe(true);
+  await tools.click();
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download scene PNG" }).click();
+  expect((await download).suggestedFilename()).toBe("nexus-scene.png");
+  await canvas.click({ button: "right" });
+  await expect(page.getByRole("button", { name: "Center here" })).toBeVisible();
 });

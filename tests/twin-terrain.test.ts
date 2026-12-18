@@ -22,6 +22,8 @@ test("terrain displaces geographic imagery vertices and seals its edges with ski
   assert.equal(surface[1], 200);
   assert.ok(surface.filter((_, i) => i % 3 === 1).some(y => y > 250));
   assert.ok(Array.from(data.normals!).every(Number.isFinite));
+  assert.ok(data.normals![0] < 0 && data.normals![1] > 0.99 && data.normals![2] < 0);
+  assert.deepEqual(data.normals!.slice(side * side * 3, side * side * 3 + 3), data.normals!.slice(0, 3));
   assert.ok(data.positions![side * side * 3 + 1] < surface[1], "skirt extends below terrain");
   const east = createImageryTileVertexData({ x: 17, y: 16, z: 5, key: "5/17/16" }, frame,
     (longitude, latitude) => 1700 + longitude * 10 + latitude * 5);

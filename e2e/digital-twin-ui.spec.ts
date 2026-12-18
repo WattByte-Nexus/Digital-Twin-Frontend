@@ -68,6 +68,21 @@ async function openScenarios(page: Page) {
   await expect(page.locator(".dt-demo")).toHaveCount(0);
 }
 
+async function centerPixel(page: Page) {
+  const canvas = page.getByTestId("twin-scene");
+  const screenshot = await canvas.screenshot();
+  return page.evaluate(async encoded => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${encoded}`;
+    await image.decode();
+    const sample = document.createElement("canvas");
+    sample.width = image.width; sample.height = image.height;
+    const context = sample.getContext("2d")!;
+    context.drawImage(image, 0, 0);
+    return [...context.getImageData(Math.floor(image.width / 2), Math.floor(image.height / 2), 1, 1).data].slice(0, 3);
+  }, screenshot.toString("base64"));
+}
+
 test("satellite tiles align with geography and stream through camera changes", async ({ page }) => {
   await installNativeEngine(page);
   const png = await imageryTile(page);
@@ -105,17 +120,7 @@ test("satellite tiles align with geography and stream through camera changes", a
   const east = fractionX % 1 >= 0.5;
   const south = fractionY % 1 >= 0.5;
   const expected = south ? east ? [255, 255, 0] : [0, 0, 255] : east ? [0, 255, 0] : [255, 0, 0];
-  const screenshot = await canvas.screenshot();
-  const pixel = await page.evaluate(async encoded => {
-    const image = new Image();
-    image.src = `data:image/png;base64,${encoded}`;
-    await image.decode();
-    const sample = document.createElement("canvas");
-    sample.width = image.width; sample.height = image.height;
-    const context = sample.getContext("2d")!;
-    context.drawImage(image, 0, 0);
-    return [...context.getImageData(Math.floor(image.width / 2), Math.floor(image.height / 2), 1, 1).data].slice(0, 3);
-  }, screenshot.toString("base64"));
+  const pixel = await centerPixel(page);
   expected.forEach((value, index) => expect(Math.abs(pixel[index] - value)).toBeLessThan(35));
   await page.screenshot({ path: "/tmp/babylon-imagery-plan.png", animations: "disabled" });
 
@@ -195,21 +200,35 @@ for (const motion of ["reduce", "no-preference"] as const) test(`wheel zoom stay
     const before = radius();
     let missing = 0;
     const pixel = new Uint8Array(4);
-    // Sample the actual framebuffer each animation frame, including moving
-    // frames. Screenshots taken after the camera settles miss depth flicker.
+    // An idle WebGL canvas retains the composited image but discards its
+    // drawing buffer. Sample every submitted frame and require a draw for
+    // every wheel input. Independently verify the settled compositor below.
+    const clear = gl.clear;
+    let submitted = false;
+    gl.clear = mask => { submitted = true; clear.call(gl, mask); };
     for (let frame = 0; frame < 150; frame++) {
       if (frame < 120) surface.dispatchEvent(new WheelEvent("wheel", { deltaY: 4, bubbles: true, cancelable: true }));
       await new Promise<void>(resolve => requestAnimationFrame(() => {
+        if (!submitted) {
+          if (frame < 120) missing++;
+          resolve();
+          return;
+        }
+        submitted = false;
         gl.readPixels(Math.floor(surface.width / 2), Math.floor(surface.height / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
         if (pixel[0] < 220 || pixel[1] > 30 || pixel[2] > 30) missing++;
         resolve();
       }));
     }
+    gl.clear = clear;
     return { before, after: radius(), missing };
   });
   expect(result.missing, "ground flashed through loaded imagery during wheel zoom").toBe(0);
   expect(result.after / result.before, "trackpad zoom should cover several detail levels in one gesture").toBeGreaterThan(3);
   expect(result.after / result.before).toBeLessThan(8);
+  const settled = await centerPixel(page);
+  expect(settled[0]).toBeGreaterThan(220);
+  expect(Math.max(...settled.slice(1))).toBeLessThan(30);
 });
 
 test("imagery configuration and provider failures recover without replacing the canvas", async ({ page }) => {
@@ -263,6 +282,11 @@ test("Surface toolbar switches satellite and map without moving or replacing the
   await expect(surface).toBeVisible();
   await expect(page.getByRole("button", { name: "Imagery settings", exact: true })).toHaveCount(0);
   await expect.poll(async () => JSON.parse(await canvas.getAttribute("data-imagery-state") ?? "{}").phase).toBe("ready");
+  const attribution = page.getByRole("group", { name: "Map attribution" });
+  await expect(attribution.getByRole("link", { name: "© Maxar", exact: true })).toBeVisible();
+  const canvasBounds = (await canvas.boundingBox())!;
+  const attributionBounds = (await attribution.boundingBox())!;
+  expect(attributionBounds.y).toBeGreaterThanOrEqual(canvasBounds.y + canvasBounds.height);
   await canvas.evaluate(element => { element.dataset.basemapIdentity = "original"; });
   const camera = await canvas.getAttribute("data-camera-state");
   await surface.click();
@@ -273,17 +297,7 @@ test("Surface toolbar switches satellite and map without moving or replacing the
   await expect(canvas).toHaveAttribute("data-basemap-identity", "original");
   await expect(canvas).toHaveAttribute("data-camera-state", camera!);
   await expect(page.getByRole("link", { name: "© Maxar", exact: true })).toHaveCount(0);
-  const pixel = await canvas.evaluate(async element => {
-    const canvas = element as HTMLCanvasElement;
-    const gl = canvas.getContext("webgl2") ?? canvas.getContext("webgl");
-    if (!gl) throw new Error("WebGL unavailable");
-    const sample = new Uint8Array(4);
-    await new Promise<void>(resolve => requestAnimationFrame(() => {
-      gl.readPixels(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, sample);
-      resolve();
-    }));
-    return [...sample];
-  });
+  const pixel = await centerPixel(page);
   expect(pixel[0]).toBeGreaterThan(220);
   expect(pixel[1]).toBeGreaterThan(220);
   expect(pixel[2]).toBeGreaterThan(210);
@@ -320,7 +334,7 @@ test("reference labels and details toggle independently without fetching or rese
     ["Labels", "placeLabels", "City & place names"], ["Labels", "roadLabels", "Road names & route numbers"],
     ["Labels", "poiLabels", "Points of interest"], ["Labels", "waterLabels", "Water names"],
     ["Detail", "roads", "Roads & paths"], ["Detail", "water", "Water features"],
-    ["Detail", "buildings", "Building footprints"], ["Detail", "parks", "Parks & green space"],
+    ["Detail", "buildings", "Buildings"], ["Detail", "parks", "Parks & green space"],
     ["Detail", "boundaries", "Administrative boundaries"],
   ];
   const toggle = async (_menu: string, label: string) => {
@@ -337,22 +351,16 @@ test("reference labels and details toggle independently without fetching or rese
   }
   // Remove every category and then turn road lettering on without its road strokes.
   for (const [menu, key, label] of controls) if (JSON.parse(await canvas.getAttribute("data-reference-settings") ?? "{}")[key]) await toggle(menu, label);
-  const sample = () => canvas.evaluate(async element => {
-    // Let the bounded texture repaint queue finish before sampling the actual GPU output.
-    for (let i = 0; i < 70; i++) await new Promise(requestAnimationFrame);
+  const sample = () => page.getByTestId("twin-labels").evaluate(element => {
     const target = element as HTMLCanvasElement;
-    const gl = target.getContext("webgl2")!;
-    return new Promise<number>(resolve => requestAnimationFrame(() => {
-      const pixels = new Uint8Array(128 * 128 * 4);
-      gl.readPixels(Math.floor(target.width / 2) - 64, Math.floor(target.height / 2) - 64, 128, 128, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-      let bright = 0;
-      for (let i = 0; i < pixels.length; i += 4) if (pixels[i] > 180 && pixels[i + 1] > 180 && pixels[i + 2] > 180) bright++;
-      resolve(bright);
-    }));
+    const pixels = target.getContext("2d")!.getImageData(0, 0, target.width, target.height).data;
+    let bright = 0;
+    for (let i = 0; i < pixels.length; i += 4) if (pixels[i] > 180 && pixels[i + 3] > 180) bright++;
+    return bright;
   });
-  const off = await sample();
+  await expect.poll(sample).toBe(0);
   await toggle("Labels", "Road names & route numbers");
-  expect(await sample()).toBeGreaterThan(off);
+  await expect.poll(sample).toBeGreaterThan(0);
   await expect(canvas).toHaveAttribute("data-camera-state", camera!);
   expect(requests).toBe(requestCount);
   await page.getByRole("button", { name: "Map surface" }).click();
@@ -369,7 +377,15 @@ test("map reset works without region bounds and preserves plan view", async ({ p
   await page.goto(`/regions/${fixtures.region.region_id}/live`);
   const canvas = page.getByTestId("twin-scene");
   const reset = page.getByRole("button", { name: "Reset map view", exact: true });
+  const weather = page.getByRole("button", { name: "Open weather settings", exact: true });
   await expect(reset).toBeEnabled();
+  await expect(weather).toBeVisible();
+  const weatherBox = (await weather.boundingBox())!;
+  const resetBox = (await reset.boundingBox())!;
+  expect(resetBox.x).toBeCloseTo(weatherBox.x, 0);
+  expect(resetBox.width).toBe(weatherBox.width);
+  expect(resetBox.height).toBe(weatherBox.height);
+  expect(resetBox.y).toBeGreaterThan(weatherBox.y + weatherBox.height);
   const state = () => canvas.evaluate(element => JSON.parse(element.dataset.cameraState!));
   await reset.click();
   await expect.poll(async () => (await state()).radius).toBe(1000);
@@ -941,4 +957,202 @@ test("repeated map navigation and surface changes release GPU resources", async 
   await ready();
   await expect(canvas).toHaveAttribute("data-stability-identity", "original");
   expect(errors).toEqual([]);
+});
+
+test("ignition placement, drag, pause and undo stay in sync with the scene", async ({ page }) => {
+  await installNativeEngine(page);
+  await openScenarios(page);
+  await page.getByRole("button", { name: "New setup", exact: true }).click();
+  await page.getByRole("tab", { name: /ignitions/i }).click();
+  const canvas = page.getByTestId("twin-scene");
+  await expect(canvas).toHaveAttribute("data-camera-state", /radius/);
+  const bounds = (await canvas.boundingBox())!;
+  const x = bounds.x + bounds.width * 0.40, y = bounds.y + bounds.height * 0.5;
+  await page.mouse.click(x, y);
+  const pin = page.getByRole("button", { name: "Ignition source 1", exact: true });
+  await expect(pin).toBeVisible();
+  const coordinate = page.getByText(/^-?\d+\.\d{5}, -?\d+\.\d{5}$/);
+  const before = await coordinate.innerText();
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 32, y + 16, { steps: 6 });
+  await page.mouse.up();
+  await expect(coordinate).not.toHaveText(before);
+  await page.getByRole("button", { name: "Pause map placement" }).click();
+  await page.mouse.click(x, y);
+  await expect(page.getByRole("button", { name: /^Ignition source / })).toHaveCount(1);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(coordinate).toHaveText(before);
+  await page.getByRole("button", { name: "Undo", exact: true }).click();
+  await expect(pin).toHaveCount(0);
+  await page.getByRole("button", { name: "Redo", exact: true }).click();
+  await expect(pin).toBeVisible();
+  await page.getByRole("button", { name: "Collapse run setup" }).click();
+  await expect(page.getByRole("button", { name: "Undo ignition" })).toBeInViewport();
+  await page.getByRole("button", { name: "Place on map" }).click();
+  await expect(page.getByRole("button", { name: "Pause map placement" })).toHaveAttribute("aria-pressed", "true");
+  await expect(pin).toBeVisible();
+  await page.getByRole("button", { name: "Done", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Collapse run setup" })).toBeVisible();
+});
+
+test("playback redraws the tick footprint and leaves the camera and ignition fixed", async ({ page }) => {
+  await installNativeEngine(page);
+  const path = `/simulation-runs/${fixtures.run_completed.run_id}`;
+  const alternate = { ...fixtures.run_completed, run_id: "alternate" };
+  await page.route(/\/api\/v1\/simulation-runs(\?.*)?$/, route => route.fulfill({
+    json: { items: [fixtures.run_completed, alternate], next_cursor: null },
+  }));
+  await page.route("**/api/v1/simulation-runs/alternate", route => route.fulfill({ json: alternate }));
+  await page.route("**/api/v1/regions/*/assets.geojson", route => route.fulfill({ json: {
+    type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: { type: "Point", coordinates: [-105.243, 39.75] } }],
+  } }));
+  await page.route(`**/api/v1${path}`, route => route.fulfill({ json: fixtures.run_completed }));
+  await page.route("**/api/v1/simulation-runs/*/ticks/*/result.geojson", route => {
+    const tick = Number(route.request().url().split("/").at(-2));
+    const size = tick * 0.005;
+    const ring = [[-1,-1], [1,-1], [1,1], [-1,1], [-1,-1]].map(([x,y]) => [-105.25 + x * size, 39.75 + y * size]);
+    return route.fulfill({ json: { type: "FeatureCollection", features: [
+      { type: "Feature", properties: { tick, active_cell_count: tick }, geometry: { type: "Polygon", coordinates: [ring] } },
+    ] } });
+  });
+  await page.goto(`/regions/${fixtures.region.region_id}/runs/${fixtures.run_completed.run_id}`);
+  const area = page.getByLabel("Simulation footprint");
+  const pixels = () => area.evaluate(element => {
+    const c = element as HTMLCanvasElement;
+    return c.getContext("2d")!.getImageData(0, 0, c.width, c.height).data.filter((v, i) => i % 4 === 3 && v > 0).length;
+  });
+  await expect(page.getByLabel("Ignition source 1", { exact: true })).toBeVisible();
+  await expect.poll(pixels).toBeGreaterThan(1000);
+  const finalArea = await pixels();
+  await expect(page.getByText("1 asset intersects the selected footprint")).toBeVisible();
+  await page.getByRole("combobox", { name: "Compare a run in this region" }).click();
+  await page.getByRole("option", { name: /lternate/ }).click();
+  await expect(page.getByLabel("Comparison footprint")).toBeVisible();
+  const camera = await page.getByTestId("twin-scene").getAttribute("data-camera-state");
+  const timeline = page.getByRole("slider", { name: "Simulation playback tick" });
+  await expect(timeline).toBeInViewport();
+  await timeline.press("Home");
+  await expect(page.getByText("0 assets intersect the selected footprint")).toBeVisible();
+  await expect(page.getByText(/Solid · tick 1 at 1.00 h/)).toBeVisible();
+  await expect.poll(pixels).toBeLessThan(finalArea / 2);
+  await expect.poll(pixels).toBeGreaterThan(100);
+  await expect(page.getByTestId("twin-scene")).toHaveAttribute("data-camera-state", camera!);
+  await page.getByRole("button", { name: /^Live:/ }).click();
+  await expect(area).toHaveCount(0);
+  await expect(page.getByLabel("Ignition source 1", { exact: true })).toHaveCount(0);
+});
+
+test("workspace utilities return to the current view and Help restores focus", async ({ page }) => {
+  await installNativeEngine(page);
+  await page.goto(`/regions/${fixtures.region.region_id}/runs`);
+  await expect(page.getByText("No runs yet")).toBeVisible();
+  await page.getByRole("button", { name: "Data", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Data administration" })).toBeVisible();
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Appearance", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Close settings and return to workspace" }).click();
+  await expect(page.getByRole("button", { name: /^Runs:/ })).toBeFocused();
+  await expect(page.getByText("No runs yet")).toBeVisible();
+  await page.getByRole("button", { name: "Switch to dark mode" }).click();
+  const help = page.getByRole("button", { name: "Help and keyboard shortcuts" });
+  await help.focus();
+  await page.keyboard.press("Enter");
+  const guide = page.getByRole("dialog", { name: "Help and keyboard shortcuts" });
+  await expect(guide).toBeVisible();
+  await expect(guide).toHaveClass(/dark/);
+  await expect(guide.getByRole("button", { name: "Close" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(guide).toBeHidden();
+  await expect(help).toBeFocused();
+});
+
+test("asset search supports keyboard inspection, scoped retry and map focus", async ({ page }) => {
+  await installNativeEngine(page);
+  const pole = networkFixture[0];
+  await page.route("**/api/v1/regions/*/assets", route => route.fulfill({ json: networkFixture }));
+  let details = 0;
+  await page.route(`**/assets/${pole.asset_id}`, route => route.fulfill(++details === 1
+    ? { status: 503, json: { detail: "Unavailable" } } : { json: pole }));
+  await openScenarios(page);
+  await page.keyboard.press("/");
+  const search = page.getByRole("dialog", { name: "Search Digital Twin" });
+  await search.getByRole("combobox").fill("pole");
+  await expect(search.getByText(pole.asset_id)).toBeVisible();
+  await page.keyboard.press("Enter");
+  const query = page.getByRole("searchbox", { name: "Search assets" });
+  await expect(query).toHaveValue("pole");
+  const row = page.getByRole("button", { name: pole.asset_id });
+  await row.focus();
+  await page.keyboard.press("Enter");
+  const panel = page.getByRole("complementary", { name: /Properties for survey-pole-west/ });
+  await expect(panel.getByRole("alert")).toContainText("last known values");
+  await panel.getByRole("button", { name: "Retry" }).click();
+  await expect(panel.getByRole("alert")).toHaveCount(0);
+  await panel.getByRole("button", { name: "Close properties" }).click();
+  await expect(row).toBeFocused();
+  await expect(query).toHaveValue("pole");
+  await page.getByRole("button", { name: "Search regions, assets, and runs" }).click();
+  await search.getByRole("combobox").fill(pole.asset_id);
+  await expect(search.getByText(pole.asset_id, { exact: true })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(query).toHaveValue(pole.asset_id);
+  await panel.getByRole("button", { name: "Show on map" }).click();
+  await expect(page.getByRole("button", { name: "Close scene properties" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: pole.asset_id })).toBeFocused();
+});
+
+test("setup distinguishes region readiness, missing inputs and duplicate points", async ({ page }) => {
+  await installNativeEngine(page);
+  await openScenarios(page);
+  const create = page.getByRole("button", { name: "New setup", exact: true });
+  await create.click();
+  await expect(page.getByText("Region ready", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Close run setup" }).click();
+  await expect(create).toBeVisible();
+  await create.click();
+  await page.getByRole("tab", { name: "Review" }).click();
+  await expect(page.getByRole("button", { name: "Save scenario without running" })).toBeInViewport();
+  const runButton = page.getByRole("button", { name: "Run simulation", exact: true });
+  await expect(runButton).toBeDisabled();
+  const footerFits = () => runButton.evaluate(({ parentElement: footer }) =>
+    footer !== null && footer.scrollWidth <= footer.clientWidth
+  );
+  await expect.poll(footerFits).toBe(true);
+  await page.getByRole("button", { name: "Name your scenario" }).click();
+  await expect(page.getByLabel("Scenario name", { exact: true })).toBeFocused();
+  await page.getByRole("tab", { name: "Ignitions" }).click();
+  const lat = page.getByLabel("Ignition latitude");
+  for (let i = 0; i < 2; i++) {
+    await lat.fill("39.75");
+    await page.getByLabel("Ignition longitude").fill("-105.25");
+    await page.getByRole("button", { name: "Add coordinates" }).click();
+    if (!i) {
+      await expect(lat).toHaveValue("");
+      await expect(lat).toBeFocused();
+    }
+  }
+  const duplicate = page.getByText("Ignition 1 already uses this location.");
+  await expect(duplicate).toBeInViewport();
+  await expect(page.getByRole("button", { name: /^Ignition source / })).toHaveCount(1);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Place on map" }).click();
+  const done = page.getByRole("button", { name: "Done", exact: true });
+  await expect(done).toBeFocused();
+  await page.getByRole("button", { name: "Ignition source 1", exact: true }).press("Enter");
+  await expect(duplicate).toHaveCount(0);
+  await expect(page.getByText("39.75000, -105.25000", { exact: true })).toBeVisible();
+  await done.click();
+  await expect(page.getByRole("button", { name: "Place on map" })).toBeFocused();
+  await page.getByRole("tab", { name: "Review" }).click();
+  await expect(runButton).toBeInViewport();
+  await expect.poll(footerFits).toBe(true);
+});
+
+test("monitoring opens live weather details", async ({ page }) => {
+  await installNativeEngine(page);
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  await page.getByRole("button", { name: /^Monitoring status:/ }).click();
+  await page.getByRole("menuitem", { name: "Weather details" }).click();
+  await expect(page.getByRole("button", { name: "Close weather settings" })).toBeVisible();
 });

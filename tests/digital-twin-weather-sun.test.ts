@@ -73,15 +73,15 @@ describe("timeOfDaySky", () => {
   it("moves from the night palette to the day palette with solar altitude", () => {
     const night = timeOfDaySky(-30);
     const day = timeOfDaySky(60);
-    assert.equal(night["sky-color"], "rgb(7, 17, 31)");
-    assert.equal(day["sky-color"], "rgb(136, 198, 252)");
-    assert.notEqual(night["horizon-color"], day["horizon-color"]);
+    assert.deepEqual(night.sky, [7, 17, 31]);
+    assert.deepEqual(day.sky, [136, 198, 252]);
+    assert.notDeepEqual(night.horizon, day.horizon);
   });
 
   it("warms the horizon around twilight", () => {
     const night = timeOfDaySky(-30);
     const twilight = timeOfDaySky(-2);
-    assert.notEqual(twilight["horizon-color"], night["horizon-color"]);
+    assert.notEqual(twilight.horizon, night.horizon);
   });
 
   it("returns bounded illumination for local raster dimming", () => {

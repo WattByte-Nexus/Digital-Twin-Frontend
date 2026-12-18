@@ -8,20 +8,25 @@ import type { createTwinCamera } from "../camera";
 import type { TwinSceneObjectId } from "../object-position";
 import { SELECTION_RENDERING_GROUP } from "../rendering-groups";
 import type { TwinCoordinate } from "../types";
+import { createInspectionLayer, type TwinInspection } from "./inspection-layer";
 
 export interface TwinNetworkMeasurement {
   start: TwinCoordinate;
   end: TwinCoordinate;
   assetIds: readonly TwinSceneObjectId[];
+  distanceM?: number;
+  inspection?: TwinInspection;
 }
 
 export function createMeasurementLayer(
   scene: Scene,
   navigation: ReturnType<typeof createTwinCamera>,
   assetVisible: (id: TwinSceneObjectId) => boolean,
+  groundAt: (point: Vector3) => number | undefined,
 ) {
   let measurement: TwinNetworkMeasurement | null = null;
   let mesh: LinesMesh | undefined;
+  let inspection: ReturnType<typeof createInspectionLayer>;
   let color: Color3 | undefined;
   let frame = navigation.getFrame();
   let projected: { start: Vector3; end: Vector3 } | undefined;
@@ -49,12 +54,18 @@ export function createMeasurementLayer(
   function update() {
     if (!measurement || !measurement.assetIds.every(assetVisible)) {
       mesh?.setEnabled(false);
+      inspection?.setEnabled(false);
       return;
     }
     const nextFrame = navigation.getFrame();
-    if (!projected || frame !== nextFrame) {
+    if (!projected || frame !== nextFrame || inspection?.groundChanged()) {
       frame = nextFrame;
       projected = { start: frame.toWorld(measurement.start), end: frame.toWorld(measurement.end) };
+      inspection?.dispose();
+      const detail = measurement.inspection;
+      inspection = detail && createInspectionLayer(scene, frame, detail,
+        detail.selected.kind === "tree" ? projected.end : projected.start, groundAt);
+      if (color) inspection?.setColor(color);
       previousStartSize = undefined;
     }
     const startSize = markSize(projected.start);
@@ -70,6 +81,7 @@ export function createMeasurementLayer(
       previousEndSize = endSize;
     }
     mesh.setEnabled(true);
+    inspection?.setEnabled(true);
   }
 
   return {
@@ -77,14 +89,20 @@ export function createMeasurementLayer(
     setMeasurement(next: TwinNetworkMeasurement | null) {
       if (measurement === next) return;
       measurement = next;
+      if (!next) {
+        inspection?.dispose();
+        inspection = undefined;
+      }
       projected = undefined;
       update();
     },
     setColor(next: Color3) {
       color = next.clone();
+      inspection?.setColor(color);
       mesh?.color.copyFrom(color);
     },
     dispose() {
+      inspection?.dispose();
       mesh?.dispose(false, true);
       mesh = undefined;
     },

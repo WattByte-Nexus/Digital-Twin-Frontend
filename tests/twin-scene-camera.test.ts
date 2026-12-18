@@ -287,3 +287,26 @@ test("native camera bindings restore pan, right-drag rotate and Ctrl-drag rotate
     assert.equal(input.resolveInteraction("touch", { touchCount: 1 })?.interaction, "pan");
   } finally { f.cleanup(); }
 });
+
+test("following nearby spans keeps the local projection and saved views restore orbit and projection", () => {
+  const f = fixture();
+  try {
+    f.controller.focusLocation({ longitude: -105, latitude: 40, elevation: 1600 });
+    const frame = f.getFrame();
+    f.controller.focusBounds({ west: -105, south: 40, east: -104.999, north: 40.001 }, 1610);
+    assert.equal(f.getFrame(), frame);
+    assert.ok(Math.abs(f.controller.getCenter().longitude + 104.9995) < 1e-8);
+    f.camera.alpha = -0.85;
+    f.camera.beta = 1.3;
+    const pose = f.pose();
+    f.controller.setViewMode("plan");
+    f.controller.zoomBy(4);
+    f.controller.resetNorth();
+    f.restorePose(pose);
+    assert.equal(f.camera.mode, Camera.PERSPECTIVE_CAMERA);
+    assert.equal(f.camera.alpha, pose.alpha);
+    assert.equal(f.camera.beta, pose.beta);
+    assert.equal(f.camera.radius, pose.radius);
+    assert.ok(Math.abs(f.controller.getCenter().longitude - pose.center.longitude) < 1e-8);
+  } finally { f.cleanup(); }
+});

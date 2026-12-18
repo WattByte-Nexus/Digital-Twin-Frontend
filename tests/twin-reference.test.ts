@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import fixture from "./fixtures/twin-reference-tile.json";
 import { decodeReferenceTile, referenceDataTile, referenceTileFeatures, createReferenceDataCache } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/reference/vector-data";
-import { referenceFeatureGroup, referenceFeatureVisible } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/reference/paint";
+import { tileLabels } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/reference/labels";
+import { referenceFeatureGroup, referenceFeatureVisible, satelliteRoadStyle } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/reference/paint";
 
 const settings = { placeLabels: true, roadLabels: true, poiLabels: true, waterLabels: true, roads: true, water: true, buildings: true, parks: true, boundaries: true };
 const bytes = Uint8Array.from(fixture);
@@ -23,6 +24,18 @@ test("Streets v8 geometry and all nine reference categories are independently se
     assert.ok(matching.every(f => referenceFeatureVisible(f, settings, 16, label)));
     assert.ok(matching.every(f => !referenceFeatureVisible(f, { ...settings, [key]: false }, 16, label)));
   }
+});
+
+test("satellite limits local strokes and overzoom labels anchor once inside the visible tile", () => {
+  assert.equal(satelliteRoadStyle("street", 13), undefined);
+  assert.equal(satelliteRoadStyle("tertiary", 13), undefined);
+  assert.ok(satelliteRoadStyle("primary", 13)!.opacity > satelliteRoadStyle("street", 16)!.opacity);
+  const road = { ...features.find(f => f.layer === "road")!, properties: { name: "Church Ditch" },
+    paths: [[{ x: -5, y: 0.5 }, { x: 1.5, y: 0.5 }]] };
+  const labels = tileLabels([road, { ...road, properties: { name: "Church ditch" } }], tile(32768, 32768, 16));
+  assert.equal(labels.length, 1);
+  assert.equal(labels[0].longitude, 180 / 65536);
+  assert.equal(tileLabels([road], tile(0, 0, 10)).length, 0);
 });
 
 test("overzoom crops parent features into the correct geographic child without out-of-range provider requests", () => {

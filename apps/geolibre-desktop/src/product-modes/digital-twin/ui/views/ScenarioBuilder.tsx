@@ -6,14 +6,15 @@ import {
   Tabs, TabsList, TabsTrigger, surfaceThemeClassName,
   type DigitalTwinRegion, type SurfaceTheme,
 } from "@geolibre/ui";
-import { ArrowLeft, ArrowRight, Flame, Save, Trash2, Undo2, Redo2, RotateCcw, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, Crosshair, Flame, Save, Trash2, Undo2, Redo2, RotateCcw, X } from "lucide-react";
+import { SimulationOverlay } from "../SimulationOverlay";
 import type { TwinSceneController } from "../../scene/types";
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from "react";
 import { fetchDigitalTwinRegionReadiness } from "../../../../lib/digital-twin-regions";
 import { requestDigitalTwinJson } from "../../../../lib/digital-twin-api";
 import type { DigitalTwinRegionBounds } from "../../../../lib/digital-twin-runs";
 import {
-  directRunBody, fetchDigitalTwinWeatherPage, reviewedRunFingerprint, resolveDigitalTwinForecast,
+  fetchDigitalTwinWeatherPage, reviewedRunFingerprint, resolveDigitalTwinForecast,
   scenarioCreateBody, scenarioSubmission, type DigitalTwinForecast, type DigitalTwinScenario, type DigitalTwinWeatherDataset,
 } from "../../../../lib/digital-twin-scenarios";
 import { ScenarioIgnitionCoordinates } from "./ScenarioIgnitionCoordinates";
@@ -32,7 +33,7 @@ interface ScenarioBuilderProps {
   regions: readonly DigitalTwinRegion[];
   theme: SurfaceTheme;
 }
-type SetupStep = "area" | "ignitions" | "weather" | "time" | "review";
+import { ignitionLabel, matchingIgnition, reviewSetup, weatherTime, type SetupStep } from "./scenario-setup";
 const SETUP_STEPS = ["area", "ignitions", "weather", "time", "review"] as const;
 function pointId(): string {
   return `ignition-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -50,8 +51,9 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, sceneC
   const [endAt, setEndAt] = useState(initialRequest?.mode === "bounded" ? initialRequest.endAt : "");
   const [windSpeed, setWindSpeed] = useState(initialSynthetic?.windSpeedMph ?? 18);
   const [windDirection, setWindDirection] = useState(initialSynthetic?.windDirectionDegrees ?? 90);
-  const [bounds, setBounds] = useState<DigitalTwinRegionBounds | null>(initialSynthetic?.bounds ?? null);
+  const [customBounds, setBounds] = useState<DigitalTwinRegionBounds | null>(initialSynthetic?.bounds ?? null);
   const [regionBounds, setRegionBounds] = useState<DigitalTwinRegionBounds | null>(null);
+  const bounds = customBounds ?? regionBounds;
   const [baseWeatherVersion, setBaseWeatherVersion] = useState(initialSynthetic?.baseWeatherVersion ?? "");
   const [weatherDatasets, setWeatherDatasets] = useState<DigitalTwinWeatherDataset[]>([]);
   const [weatherCursor, setWeatherCursor] = useState<string | null>(null);
@@ -59,9 +61,14 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, sceneC
   const [sourcesLoading, setSourcesLoading] = useState(false);
   const [readiness, setReadiness] = useState<{ ready_to_simulate: boolean; reason_codes: string[] } | null>(null);
   const [activeStep, setActiveStep] = useState<SetupStep>(initialSynthetic?.scenarioId ? "ignitions" : "area");
-  const [points, setPoints] = useState<IgnitionPoint[]>(initialRequest?.ignitionPoints ?? []);
-  const [redoPoints, setRedoPoints] = useState<IgnitionPoint[]>([]);
-  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [pointHistory, setPointHistory] = useState<IgnitionPoint[][]>([initialRequest?.ignitionPoints ?? []]);
+  const [historyIndex, setHistoryIndex] = useState(0);
+  const points = pointHistory[historyIndex];
+  const [compact, setCompact] = useState(false);
+  const [placementActive, setPlacementActive] = useState(true);
+  const [selectedId, setSelectedId] = useState<string>();
+  const [submission, setSubmission] = useState<"run" | "save" | null>(null);
+  const isSubmitting = submission !== null;
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [savedMessage, setSavedMessage] = useState<string | null>(null);
   const [discardOpen, setDiscardOpen] = useState(false);
@@ -70,11 +77,71 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, sceneC
   const [forecast, setForecast] = useState<DigitalTwinForecast | null>(null);
   const [forecastError, setForecastError] = useState<string | null>(null);
   const [forecastLoading, setForecastLoading] = useState(false);
+  const forecastController = useRef<AbortController | null>(null);
+  useEffect(() => () => forecastController.current?.abort(), []);
+  const clearForecast = () => {
+    forecastController.current?.abort();
+    setForecastLoading(false);
+    setForecast(null);
+    setForecastError(null);
+  };
+  const checkForecast = async () => {
+    const controller = new AbortController();
+    forecastController.current = controller;
+    setForecastLoading(true);
+    setForecastError(null);
+    setForecast(null);
+    try {
+      const result = await resolveDigitalTwinForecast(apiUrl, regionId, forecastIssueAt, forecastValidAt, { signal: controller.signal });
+      if (!controller.signal.aborted) setForecast(result);
+    } catch (cause) {
+      if (!controller.signal.aborted) setForecastError(cause instanceof Error ? cause.message : "Forecast unavailable.");
+    } finally {
+      if (!controller.signal.aborted) setForecastLoading(false);
+    }
+  };
   const frozenRef = useRef<{ fingerprint: string; key: string; request: ScenarioRunRequest } | null>(null);
   const frozenSaveRef = useRef<{ fingerprint: string; key: string; request: Extract<ScenarioRunRequest, { mode: "synthetic" }> } | null>(null);
   const weather = initialRequest?.weather ?? DEFAULT_WEATHER_SETTINGS;
   const location = regions.find((region) => region.id === regionId)?.name ?? regionId;
   const maximumPoints = mode === "synthetic" ? 100 : 1;
+  const selectedPoint = points.find(point => point.id === selectedId) ?? points.at(-1);
+  const [duplicateId, setDuplicateId] = useState<string>();
+  const duplicateIndex = points.findIndex(point => point.id === duplicateId);
+  const duplicateNotice = duplicateIndex >= 0 ? `Ignition ${duplicateIndex + 1} already uses this location.` : null;
+  const workspace = useRef<HTMLDivElement>(null);
+  const [narrow, setNarrow] = useState(false);
+  useEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setNarrow(entry.contentRect.width < 768));
+    observer.observe(workspace.current!);
+    return () => observer.disconnect();
+  }, []);
+  const placing = activeStep === "ignitions" && placementActive && (compact || !narrow) && !isSubmitting;
+  const editPoints = (next: IgnitionPoint[]) => {
+    setDuplicateId(undefined);
+    setPointHistory([...pointHistory.slice(0, historyIndex + 1), next]);
+    setHistoryIndex(historyIndex + 1);
+  };
+  const restorePoints = (index: number) => {
+    setDuplicateId(undefined);
+    setHistoryIndex(index);
+  };
+  const placePoint = (target: Omit<IgnitionPoint, "id">, movingId?: string) => {
+    const match = matchingIgnition(points, target, movingId);
+    if (match >= 0) {
+      setSelectedId(points[match].id);
+      setDuplicateId(points[match].id);
+      return false;
+    }
+    if (!movingId && points.length >= maximumPoints) return false;
+    const point = { id: movingId ?? pointId(), latitude: target.latitude, longitude: target.longitude };
+    editPoints(movingId
+      ? points.map(existing => existing.id === movingId ? point : existing)
+      : [...points, point]);
+    setSelectedId(point.id);
+    return true;
+  };
+  const undoPoint = () => restorePoints(historyIndex - 1);
   const portalClass = `${surfaceThemeClassName(theme)} surface-glass-overlay min-w-[var(--radix-select-trigger-width)]`;
 
   useEffect(() => {
@@ -91,7 +158,6 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, sceneC
     ]).then(([region, page, ready]) => {
       if (controller.signal.aborted) return;
       setRegionBounds(region.bounds);
-      setBounds((current) => current ?? region.bounds);
       setWeatherDatasets(page.items);
       setWeatherCursor(page.next_cursor);
       setReadiness(ready);
@@ -108,25 +174,28 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, sceneC
     : mode === "bounded"
       ? { mode, regionId, location, ignitionPoints: points, weather, startAt, endAt, deltaTHours }
       : { mode, regionId, location, ignitionPoints: points, weather, durationHours, deltaTHours };
-  let validationError: string | null = null;
-  let saveError: string | null = null;
-  try {
-    if (request.mode === "synthetic") {
-      scenarioCreateBody(scenarioSubmission(request));
-      if (!regionBounds || !bounds || bounds.west < regionBounds.west || bounds.east > regionBounds.east || bounds.south < regionBounds.south || bounds.north > regionBounds.north) throw new Error("The scenario extent must be inside the selected region.");
-    }
-  } catch (cause) { saveError = cause instanceof Error ? cause.message : "Review scenario inputs."; }
-  try {
-    if (saveError) throw new Error(saveError);
-    if (points.length < 1 || points.length > maximumPoints) throw new Error(`Choose ${mode === "synthetic" ? "1–100" : "exactly one"} ignition point${mode === "synthetic" ? "s" : ""}.`);
-    const extent = mode === "synthetic" ? bounds : regionBounds;
-    if (!extent || points.some((point) => !Number.isFinite(point.latitude) || !Number.isFinite(point.longitude) || point.longitude < extent.west || point.longitude > extent.east || point.latitude < extent.south || point.latitude > extent.north)) throw new Error("Ignitions must be inside the selected extent.");
-    if (request.mode !== "synthetic") directRunBody(request);
-    if (!readiness?.ready_to_simulate) throw new Error(readiness?.reason_codes.join(", ").replaceAll("_", " ") || "Region readiness has not been verified.");
-  } catch (cause) { validationError = cause instanceof Error ? cause.message : "Review run inputs."; }
-  const editableFingerprint = JSON.stringify({ mode, regionId, scenarioName, durationHours, deltaTHours, startAt, endAt, windSpeed, windDirection, bounds, baseWeatherVersion, points });
+  const { issues, canSave } = reviewSetup(request, regionBounds, readiness);
+  const selectedWeather = weatherDatasets.find(dataset => dataset.version === baseWeatherVersion);
+  const weatherSource = (dataset: DigitalTwinWeatherDataset) =>
+    [dataset.provider, dataset.source_kind].map(value => value.replaceAll("_", " ")).join(" · ");
+  const weatherDetails = baseWeatherVersion && (
+    <div className="space-y-1 break-words text-sm">
+      <p>{weatherTime(baseWeatherVersion)}</p>
+      {selectedWeather && <p>{weatherSource(selectedWeather)}</p>}
+      <p className="break-all text-xs text-muted-foreground">Version {baseWeatherVersion}</p>
+    </div>
+  );
+  const setupValues = { mode, regionId, scenarioName, durationHours, deltaTHours, startAt, endAt, windSpeed, windDirection, customBounds, baseWeatherVersion };
+  const editableFingerprint = JSON.stringify({ ...setupValues, points });
   const savedFingerprintRef = useRef(editableFingerprint);
-  const dirty = editableFingerprint !== savedFingerprintRef.current || Boolean(initialSynthetic && !scenarioId);
+  const dirty = editableFingerprint !== savedFingerprintRef.current;
+  const focusField = useRef<string | null>(null);
+  useEffect(() => {
+    if (focusField.current) {
+      document.getElementById(focusField.current)?.focus();
+      focusField.current = null;
+    }
+  }, [activeStep, compact]);
   useEffect(() => { onDirtyChange?.(dirty); }, [dirty, onDirtyChange]);
   useEffect(() => () => { onDirtyChange?.(false); }, [onDirtyChange]);
   useEffect(() => {
@@ -137,26 +206,26 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, sceneC
   const currentStepIndex = SETUP_STEPS.indexOf(activeStep);
 
   const handleRun = async () => {
-    setIsSubmitting(true); setSubmissionError(null);
+    setSubmission("run"); setSubmissionError(null);
     try {
       const fingerprint = reviewedRunFingerprint(request);
       if (frozenRef.current?.fingerprint !== fingerprint) frozenRef.current = { fingerprint, key: crypto.randomUUID(), request: structuredClone(request) };
       await onRun(frozenRef.current.request, frozenRef.current.key);
     } catch (cause) { setSubmissionError(cause instanceof Error ? cause.message : "Run submission failed."); }
-    finally { setIsSubmitting(false); }
+    finally { setSubmission(null); }
   };
   const handleSave = async () => {
     if (request.mode !== "synthetic") return;
-    setIsSubmitting(true); setSubmissionError(null);
+    setSubmission("save"); setSubmissionError(null);
     try {
       const fingerprint = JSON.stringify(scenarioCreateBody(scenarioSubmission(request)));
       if (frozenSaveRef.current?.fingerprint !== fingerprint) frozenSaveRef.current = { fingerprint, key: crypto.randomUUID(), request: structuredClone(request) };
       const saved = await onSave(frozenSaveRef.current.request, frozenSaveRef.current.key);
       // A scenario save persists environmental intent; run ignitions remain local.
-      savedFingerprintRef.current = JSON.stringify({ mode, regionId, scenarioName, durationHours, deltaTHours, startAt, endAt, windSpeed, windDirection, bounds, baseWeatherVersion, points: [] });
+      savedFingerprintRef.current = JSON.stringify({ ...setupValues, points: [] });
       setScenarioId(saved.scenario_id); setSavedMessage(`Saved as ${saved.scenario_id}`);
     } catch (cause) { setSubmissionError(cause instanceof Error ? cause.message : "Scenario save failed."); }
-    finally { setIsSubmitting(false); }
+    finally { setSubmission(null); }
   };
   const loadMoreWeather = async () => {
     if (!weatherCursor) return;
@@ -168,18 +237,40 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, sceneC
     finally { setSourcesLoading(false); }
   };
   const changeRegion = (next: string) => {
-    setRegionId(next); setBounds(null); setRegionBounds(null); setBaseWeatherVersion(""); setPoints([]); setRedoPoints([]); setForecast(null); setForecastError(null);
+    setDuplicateId(undefined); setRegionId(next); setBounds(null); setRegionBounds(null); setBaseWeatherVersion(""); setPointHistory([[]]); setHistoryIndex(0); clearForecast();
   };
 
+  const placementToggle = (
+    <Button id="placement-toggle" variant="outline" className="min-h-11" aria-pressed={placementActive}
+      aria-label={placementActive ? "Pause map placement" : "Place on map"}
+      onClick={() => setPlacementActive(active => !active)}>
+      <Crosshair aria-hidden="true" />{placementActive ? (narrow ? "Pause" : "Pause map placement") : "Place on map"}
+    </Button>
+  );
+
   return (
-    <div className="relative h-full min-h-0 w-full overflow-hidden bg-background">
-      <div className="absolute inset-0">{sceneSlot}</div>
-      <FloatingMapPanel aria-label="Simulation run setup" defaultSize={{ width: 416, height: 831 }} fitToBounds>
+    <div ref={workspace} className="relative flex h-full min-h-0 w-full flex-col overflow-hidden bg-background">
+      <div className="relative min-h-0 flex-1">{sceneSlot}</div>
+      <SimulationOverlay points={points} selectedId={selectedId} onSelect={id => { setSelectedId(id); setDuplicateId(undefined); }}
+        onAdd={placing && points.length < maximumPoints ? placePoint : undefined}
+        onMove={placing ? (id, point) => placePoint(point, id) : undefined} />
+      {compact && activeStep === "ignitions" ? (
+        <Card surface="panel" className={`${surfaceThemeClassName(theme)} flex shrink-0 flex-row flex-wrap items-center gap-2 rounded-none border-t px-3 py-1.5`}>
+          <div className="flex min-w-0 flex-1 flex-col gap-1 text-xs tabular-nums max-sm:basis-full max-sm:flex-row max-sm:items-center max-sm:justify-between" role="status">
+            <p className="shrink-0 font-semibold">{points.length} / {maximumPoints} ignitions</p>
+            <p className="text-muted-foreground">{duplicateNotice ?? (selectedPoint ? ignitionLabel(selectedPoint) : placing ? "Tap to place" : "Placement paused")}</p>
+          </div>
+          {placementToggle}
+          <Button size="icon" className="size-11" variant="ghost" aria-label="Undo ignition" disabled={!historyIndex} onClick={undoPoint}><Undo2 aria-hidden="true" /></Button>
+          <Button className="ms-auto min-h-11" variant="secondary" id="finish-placement" onClick={() => { focusField.current = "placement-toggle"; setCompact(false); }}><ChevronUp aria-hidden="true" /> Done</Button>
+        </Card>
+      ) : <FloatingMapPanel aria-label="Simulation run setup" defaultSize={{ width: 416, height: 831 }}>
         <Card className={`${surfaceThemeClassName(theme)} relative h-full gap-0 overflow-hidden py-0`} surface="panel">
           <FloatingMapPanelDragHandle className="absolute inset-x-0 top-0 z-10 h-14" />
           <header className="relative flex bg-background items-start gap-3 border-b px-4 py-3">
-            <div className="min-w-0 flex-1"><h2 className="text-base font-semibold">Run setup</h2><p className="mt-1 text-xs text-muted-foreground" role="status">{savedMessage ?? (scenarioId ? `Saved scenario ${scenarioId}` : "Unsaved changes · local draft")}</p></div>
-            <Button aria-label="Close run setup" disabled={isSubmitting} className="relative z-20" onClick={() => dirty ? setDiscardOpen(true) : onClose()} size="icon" variant="ghost"><X aria-hidden="true" /></Button>
+            <div className="min-w-0 flex-1"><h2 className="text-base font-semibold">Run setup</h2><p className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]" role="status">{scenarioId ? (savedMessage ?? `Saved scenario ${scenarioId}`) : dirty ? "Unsaved changes" : "New setup"}{scenarioId && dirty && " · Unsaved ignitions"}</p></div>
+            {activeStep === "ignitions" && !narrow ? <Button aria-label="Collapse run setup" className="relative z-20 size-11" size="icon" variant="ghost" onClick={() => { focusField.current = "finish-placement"; setCompact(true); }}><ChevronDown aria-hidden="true" /></Button> : null}
+            <Button aria-label="Close run setup" disabled={isSubmitting} className="relative z-20 size-11" onClick={() => dirty ? setDiscardOpen(true) : onClose()} size="icon" variant="ghost"><X aria-hidden="true" /></Button>
           </header>
           <Tabs value={activeStep} onValueChange={(value) => setActiveStep(value as SetupStep)} className="px-3 pt-3">
             <TabsList className="w-full">{SETUP_STEPS.map((step) => <TabsTrigger key={step} value={step} className="flex-1 capitalize">{step}</TabsTrigger>)}</TabsList>
@@ -188,52 +279,148 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, sceneC
             <fieldset disabled={isSubmitting} className="min-w-0 space-y-4">
             {activeStep === "area" ? <>
               <div className="space-y-2"><Label htmlFor="run-input-mode">Input mode</Label><SelectMenu value={mode} onValueChange={(next) => { setMode(next as ScenarioRunRequest["mode"]); setSavedMessage(null); }} disabled={Boolean(scenarioId)}><SelectMenuTrigger id="run-input-mode" className="w-full"><SelectMenuValue /></SelectMenuTrigger><SelectMenuContent className={portalClass}><SelectMenuItem value="synthetic">Synthetic wind scenario</SelectMenuItem><SelectMenuItem value="present_forecast">Present / forecast</SelectMenuItem><SelectMenuItem value="bounded">Bounded UTC interval</SelectMenuItem></SelectMenuContent></SelectMenu></div>
-              <div className="space-y-2"><Label htmlFor="scenario-location">Simulation region</Label><SelectMenu value={regionId} onValueChange={changeRegion} disabled={Boolean(scenarioId)}><SelectMenuTrigger id="scenario-location" className="w-full"><SelectMenuValue placeholder="Choose a region" /></SelectMenuTrigger><SelectMenuContent className={portalClass}>{regions.map((region) => <SelectMenuItem key={region.id} value={region.id}>{region.name}</SelectMenuItem>)}</SelectMenuContent></SelectMenu></div>
-              {mode === "synthetic" ? <><Label htmlFor="scenario-name">Scenario name</Label><Input id="scenario-name" value={scenarioName} onChange={(event) => setScenarioName(event.target.value)} disabled={Boolean(scenarioId)} placeholder="Name this scenario" /><p className="text-xs text-muted-foreground">Select a rectangular extent inside the region. Saved scenarios remain immutable.</p><div className="grid grid-cols-2 gap-3">{(["west", "south", "east", "north"] as const).map((edge) => <div key={edge} className="space-y-1"><Label htmlFor={`scenario-${edge}`} className="capitalize">{edge}</Label><Input id={`scenario-${edge}`} type="number" step="any" value={bounds?.[edge] ?? ""} disabled={Boolean(scenarioId)} onChange={(event) => setBounds((current) => ({ ...(current ?? { west: 0, south: 0, east: 0, north: 0 }), [edge]: Number(event.target.value) }))} /></div>)}</div></> : null}
-              <div className="rounded-md border p-3"><Badge variant={readiness?.ready_to_simulate ? "default" : "secondary"}>{readiness?.ready_to_simulate ? "Ready to simulate" : sourcesLoading ? "Checking readiness…" : "Not ready to simulate"}</Badge><p className="mt-2 text-xs text-muted-foreground">{readiness?.reason_codes.join(", ").replaceAll("_", " ") || "Publication and model readiness are checked separately."}</p></div>
+              <div className="space-y-2"><Label htmlFor="scenario-location">Simulation region</Label><SelectMenu value={regionId} onValueChange={changeRegion} disabled={Boolean(scenarioId) || sourcesLoading}><SelectMenuTrigger id="scenario-location" className="w-full"><SelectMenuValue placeholder="Choose a region" /></SelectMenuTrigger><SelectMenuContent className={portalClass}>{regions.map((region) => <SelectMenuItem key={region.id} value={region.id}>{region.name}</SelectMenuItem>)}</SelectMenuContent></SelectMenu></div>
+              {mode === "synthetic" ? <><Label htmlFor="scenario-name">Scenario name</Label><Input id="scenario-name" value={scenarioName} onChange={(event) => setScenarioName(event.target.value)} disabled={Boolean(scenarioId)} placeholder="Name this scenario" /><p className="text-xs text-muted-foreground">Use the full region or adjust the bounds. Saved scenarios are read-only.</p><div className="grid grid-cols-2 gap-3">{(["west", "south", "east", "north"] as const).map((edge) => <div key={edge} className="space-y-1"><Label htmlFor={`scenario-${edge}`} className="capitalize">{edge}</Label><Input id={`scenario-${edge}`} type="number" step="any" value={bounds?.[edge] ?? ""} disabled={Boolean(scenarioId) || !bounds} onChange={event => bounds && setBounds({ ...bounds, [edge]: Number(event.target.value) })} /></div>)}</div></> : null}
+              <div id="region-status" tabIndex={-1} className="rounded-md border p-3"><Badge variant={readiness?.ready_to_simulate ? "default" : "secondary"}>{readiness?.ready_to_simulate ? "Region ready" : sourcesLoading ? "Checking region…" : "Region not ready"}</Badge><p className="mt-2 text-xs text-muted-foreground">{readiness?.reason_codes.join(", ").replaceAll("_", " ") || "Review shows what’s needed to run."}</p></div>
               {scenarioId ? <p className="text-xs text-muted-foreground">To change saved conditions, return to the library and choose Edit as new.</p> : null}
             </> : null}
             {activeStep === "ignitions" ? <>
-              <h3 className="font-semibold">Ignitions</h3><p className="text-xs text-muted-foreground">Enter each ignition’s latitude and longitude. Ignition markers are not displayed in the scene yet.</p><p className="text-sm text-muted-foreground">{mode === "synthetic" ? "Choose 1–100 ordered ignition points for this run. Ignitions are not saved in the scenario." : "Direct runs accept exactly one ignition point."}</p>
-              {points.map((point, index) => <div className="flex items-center gap-2 rounded-md border p-2" key={point.id}><Badge variant="outline">{index + 1}</Badge><span className="flex-1 text-xs tabular-nums">{point.latitude.toFixed(5)}, {point.longitude.toFixed(5)}</span><Button aria-label={`Remove ignition source ${index + 1}`} size="icon" variant="ghost" onClick={() => { setRedoPoints((current) => [...current, point]); setPoints((current) => current.filter((candidate) => candidate.id !== point.id)); }}><Trash2 aria-hidden="true" /></Button></div>)}
-              <div className="flex flex-wrap gap-2"><Button size="sm" variant="outline" disabled={!points.length} onClick={() => { const point = points.at(-1); if (point) setRedoPoints((current) => [...current, point]); setPoints((current) => current.slice(0, -1)); }}><Undo2 aria-hidden="true" /> Undo</Button><Button size="sm" variant="outline" disabled={!redoPoints.length || points.length >= maximumPoints} onClick={() => { const point = redoPoints.at(-1); if (point) setPoints((current) => [...current, point]); setRedoPoints((current) => current.slice(0, -1)); }}><Redo2 aria-hidden="true" /> Redo</Button><Button size="sm" variant="outline" disabled={!points.length} onClick={() => { setRedoPoints((current) => [...current, ...points]); setPoints([]); }}><RotateCcw aria-hidden="true" /> Clear all</Button></div>
-              <ScenarioIgnitionCoordinates disabled={points.length >= maximumPoints} onAdd={(latitude, longitude) => { setPoints((current) => [...current, { id: pointId(), latitude, longitude }]); setRedoPoints([]); sceneControllerRef.current?.focusLocation({ latitude, longitude }); }} />
+              <h3 className="font-semibold">Ignitions</h3>
+              <p className="text-sm text-muted-foreground">{mode === "synthetic" ? "Add 1–100 points for this run. Saved scenarios exclude ignitions." : "Add one point for this run."}</p>
+              {narrow ? (
+                <Button id="placement-toggle" className="min-h-11 w-full" onClick={() => {
+                  focusField.current = "finish-placement";
+                  setPlacementActive(true);
+                  setCompact(true);
+                }}><Crosshair aria-hidden="true" />Place on map</Button>
+              ) : placementToggle}
+              <p role="status" className={duplicateNotice ? "text-sm font-medium text-foreground" : "text-xs text-muted-foreground"}>
+                {duplicateNotice ?? "Drag a marker to move it or enter coordinates below."}
+              </p>
+              <ScenarioIgnitionCoordinates disabled={points.length >= maximumPoints} onAdd={(latitude, longitude) => {
+                const added = placePoint({ latitude, longitude });
+                sceneControllerRef.current?.focusLocation({ latitude, longitude });
+                return added;
+              }} />
+              <div id="ignition-list" tabIndex={-1} role="status" className="text-sm font-medium">
+                {points.length} of {maximumPoints} ignitions
+              </div>
+              <div className="flex flex-wrap gap-2 [&_button]:min-h-11">
+                <Button size="sm" variant="outline" disabled={!historyIndex} onClick={undoPoint}><Undo2 aria-hidden="true" /> Undo</Button>
+                <Button size="sm" variant="outline" disabled={historyIndex === pointHistory.length - 1}
+                  onClick={() => restorePoints(historyIndex + 1)}><Redo2 aria-hidden="true" /> Redo</Button>
+                <Button size="sm" variant="outline" disabled={!points.length} onClick={() => editPoints([])}><RotateCcw aria-hidden="true" /> Clear all</Button>
+              </div>
+              {points.map((point, index) => (
+                <div className="flex items-center gap-2 rounded-md border p-2" key={point.id}>
+                  <Badge variant={selectedId === point.id ? "destructive" : "outline"}>{index + 1}</Badge>
+                  <span className="flex-1 text-xs tabular-nums">{ignitionLabel(point)}</span>
+                  <Button className="size-11" aria-label={`Remove ignition source ${index + 1}`} size="icon" variant="ghost"
+                    onClick={() => editPoints(points.filter(candidate => candidate.id !== point.id))}>
+                    <Trash2 aria-hidden="true" />
+                  </Button>
+                </div>
+              ))}
             </> : null}
             {activeStep === "weather" ? <>
               {mode === "synthetic" ? <>
-                <h3 className="font-semibold">Exact base weather</h3><p className="text-xs text-muted-foreground">Select the immutable version used by the Engine. Scene appearance and lighting do not change these inputs.</p>
-                <SelectMenu value={baseWeatherVersion} onValueChange={setBaseWeatherVersion} disabled={Boolean(scenarioId)}><SelectMenuTrigger className="w-full" aria-label="Base weather version"><SelectMenuValue placeholder="Choose an exact weather version" /></SelectMenuTrigger><SelectMenuContent className={portalClass}>{baseWeatherVersion && !weatherDatasets.some((dataset) => dataset.version === baseWeatherVersion) ? <SelectMenuItem value={baseWeatherVersion}>{baseWeatherVersion}</SelectMenuItem> : null}{weatherDatasets.map((dataset) => <SelectMenuItem key={dataset.dataset_id} value={dataset.version} disabled={!dataset.ready}>{dataset.version} · {dataset.source_kind} · {dataset.provider}{dataset.ready ? "" : " · unavailable"}</SelectMenuItem>)}</SelectMenuContent></SelectMenu>
+                <h3 className="font-semibold">Base weather</h3>
+                <p className="text-xs text-muted-foreground">Scene appearance and lighting do not change these inputs.</p>
+                <SelectMenu value={baseWeatherVersion} onValueChange={setBaseWeatherVersion} disabled={Boolean(scenarioId)}>
+                  <SelectMenuTrigger id="base-weather" className="w-full" aria-label="Base weather version">
+                    <SelectMenuValue placeholder="Choose base weather">{baseWeatherVersion && weatherTime(baseWeatherVersion)}</SelectMenuValue>
+                  </SelectMenuTrigger>
+                  <SelectMenuContent position="popper" className={`${portalClass} w-[var(--radix-select-trigger-width)]`}>
+                    {baseWeatherVersion && !selectedWeather && <SelectMenuItem value={baseWeatherVersion}>{weatherTime(baseWeatherVersion)}</SelectMenuItem>}
+                    {weatherDatasets.map(dataset => (
+                      <SelectMenuItem key={dataset.dataset_id} value={dataset.version} disabled={!dataset.ready}>
+                        <span className="min-w-0">
+                          <span className="block font-medium">{weatherTime(dataset.version)}{dataset.ready ? "" : " · unavailable"}</span>
+                          <span className="block text-xs">{weatherSource(dataset)}</span>
+                          <span className="block break-all text-xs text-muted-foreground">{dataset.version}</span>
+                        </span>
+                      </SelectMenuItem>
+                    ))}
+                  </SelectMenuContent>
+                </SelectMenu>
                 {weatherCursor ? <Button disabled={sourcesLoading} onClick={() => { void loadMoreWeather(); }} variant="outline">{sourcesLoading ? "Loading…" : "Load older weather"}</Button> : null}
-                <p className="text-xs text-muted-foreground">{weatherDatasets.find((dataset) => dataset.version === baseWeatherVersion)?.band_names.join(", ")}</p>{weatherDatasets.find((dataset) => dataset.version === baseWeatherVersion) ? <p className="text-xs text-muted-foreground">Fresh for live monitoring until {weatherDatasets.find((dataset) => dataset.version === baseWeatherVersion)?.fresh_until}. Historical artifacts remain selectable when ready.</p> : null}
+                {weatherDetails}
+                {selectedWeather && <p className="text-xs text-muted-foreground">Live monitoring until {weatherTime(selectedWeather.fresh_until)}. You can still simulate with older weather.</p>}
                 <div className="grid grid-cols-2 gap-3"><div className="space-y-2"><Label htmlFor="run-wind-speed">Wind speed (mph)</Label><Input id="run-wind-speed" type="number" min="0" step="any" value={windSpeed} disabled={Boolean(scenarioId)} onChange={(event) => setWindSpeed(Number(event.target.value))} /></div><div className="space-y-2"><Label htmlFor="run-wind-direction">Travel towards (°)</Label><Input id="run-wind-direction" type="number" min="0" max="359.999" step="any" value={windDirection} disabled={Boolean(scenarioId)} onChange={(event) => setWindDirection(Number(event.target.value))} /></div></div>
               </> : <>
-                <h3 className="font-semibold">Forecast availability</h3><p className="text-xs text-muted-foreground">The Engine resolves weather when the run executes. This check previews one exact forecast; it does not reserve weather or guarantee coverage for every tick.</p>
-                <Label htmlFor="forecast-issue-cutoff">Issue at or before (ISO UTC)</Label><Input id="forecast-issue-cutoff" value={forecastIssueAt} onChange={(event) => { setForecastIssueAt(event.target.value); setForecast(null); }} />
-                <Label htmlFor="forecast-valid-time">Valid at (ISO UTC)</Label><Input id="forecast-valid-time" placeholder="2026-10-09T18:00:00Z" value={forecastValidAt} onChange={(event) => { setForecastValidAt(event.target.value); setForecast(null); }} />
-                <Button variant="outline" disabled={forecastLoading} onClick={async () => { setForecastLoading(true); setForecastError(null); setForecast(null); try { setForecast(await resolveDigitalTwinForecast(apiUrl, regionId, forecastIssueAt, forecastValidAt)); } catch (cause) { setForecastError(cause instanceof Error ? cause.message : "Forecast unavailable."); } finally { setForecastLoading(false); } }}>{forecastLoading ? "Checking…" : "Check forecast"}</Button>
-                {forecast ? <div className="rounded-md border p-3 text-xs"><p>{forecast.ready ? "Available" : "Artifact not ready"}: {forecast.dataset_id}</p><p>Issued {forecast.issue_time}</p><p>Valid {forecast.valid_time}</p><p>{forecast.fields.join(", ")}</p></div> : null}{forecastError ? <p role="alert" className="text-sm text-destructive">{forecastError}</p> : null}
+                <h3 className="font-semibold">Forecast availability</h3><p className="text-xs text-muted-foreground">Preview a forecast for one time. Weather is selected when the simulation runs.</p>
+                <Label htmlFor="forecast-issue-cutoff">Issue at or before (ISO UTC)</Label><Input id="forecast-issue-cutoff" value={forecastIssueAt} onChange={(event) => { setForecastIssueAt(event.target.value); clearForecast(); }} />
+                <Label htmlFor="forecast-valid-time">Valid at (ISO UTC)</Label><Input id="forecast-valid-time" placeholder="2026-10-09T18:00:00Z" value={forecastValidAt} onChange={(event) => { setForecastValidAt(event.target.value); clearForecast(); }} />
+                <Button variant="outline" disabled={forecastLoading} onClick={() => { void checkForecast(); }}>{forecastLoading ? "Checking…" : "Check forecast"}</Button>
+                {forecast ? <div className="rounded-md border p-3 text-xs"><p>{forecast.ready ? "Available" : "Unavailable"}: {forecast.dataset_id}</p><p>Issued {weatherTime(forecast.issue_time)}</p><p>Valid {weatherTime(forecast.valid_time)}</p><p>{forecast.fields.join(", ")}</p></div> : null}{forecastError ? <p role="alert" className="text-sm text-destructive">{forecastError}</p> : null}
               </>}
             </> : null}
             {activeStep === "time" ? <>
               <h3 className="font-semibold">Simulation time</h3>
               {mode === "bounded" ? <><Label htmlFor="run-start-at">Start instant (ISO with UTC offset)</Label><Input id="run-start-at" value={startAt} onChange={(event) => setStartAt(event.target.value)} placeholder="2026-10-09T12:00:00Z" /><Label htmlFor="run-end-at">End instant (ISO with UTC offset)</Label><Input id="run-end-at" value={endAt} onChange={(event) => setEndAt(event.target.value)} placeholder="2026-10-09T14:00:00Z" /></> : <><Label htmlFor="simulation-duration">Duration (hours)</Label><Input id="simulation-duration" type="number" min={mode === "synthetic" ? 1 : 0.01} step={mode === "synthetic" ? 1 : "any"} disabled={Boolean(scenarioId)} value={durationHours} onChange={(event) => setDurationHours(Number(event.target.value))} /></>}
-              {mode === "synthetic" ? <p className="text-xs text-muted-foreground">The Engine uses one-hour timesteps for synthetic scenarios. Numerical model configuration is owned by the Engine.</p> : <><Label htmlFor="run-timestep">Timestep (hours)</Label><Input id="run-timestep" type="number" step="any" min="0.000001" value={deltaTHours} onChange={(event) => setDeltaTHours(Number(event.target.value))} /><p className="text-xs text-muted-foreground">Bounded intervals must divide into whole timesteps. Present / forecast may end with a partial tick.</p></>}
+              {mode === "synthetic" ? <p className="text-xs text-muted-foreground">The Engine uses one-hour timesteps for synthetic scenarios.</p> : <><Label htmlFor="run-timestep">Timestep (hours)</Label><Input id="run-timestep" type="number" step="any" min="0.000001" value={deltaTHours} onChange={(event) => setDeltaTHours(Number(event.target.value))} /><p className="text-xs text-muted-foreground">Choose a step that divides the interval evenly for bounded runs.</p></>}
             </> : null}
             {activeStep === "review" ? <>
-              <h3 className="font-semibold">Review accepted intent</h3><p className="text-xs text-muted-foreground">Retries preserve this exact request and identity. Changing accepted inputs starts a new intent.</p>
-              <div className="space-y-2 rounded-md border p-3 text-sm"><p>{location} · {mode.replaceAll("_", " / ")}</p><p>{points.length} ignition point{points.length === 1 ? "" : "s"}</p>{mode === "synthetic" ? <><p>{scenarioName} · {durationHours} h</p><p>{baseWeatherVersion || "Base weather required"}</p><p>{windSpeed} mph towards {windDirection}°</p><p className="tabular-nums">Extent: {bounds ? `${bounds.west}, ${bounds.south} → ${bounds.east}, ${bounds.north}` : "required"}</p></> : mode === "bounded" ? <><p>{startAt || "Start required"}</p><p>{endAt || "End required"}</p><p>{deltaTHours} h timestep</p></> : <p>{durationHours} h · {deltaTHours} h timestep</p>}</div>
-              {validationError ? <p className="text-sm text-destructive">{validationError}</p> : null}
-              {mode === "synthetic" ? <Button className="w-full" disabled={Boolean(saveError) || isSubmitting || Boolean(scenarioId)} variant="outline" onClick={() => { void handleSave(); }}><Save aria-hidden="true" />Save scenario without running</Button> : null}
+              <h3 className="font-semibold">{issues.length ? "Before you run" : "Ready to run"}</h3>
+              {issues.length > 0 && <div className="space-y-1">
+                {issues.map(({ field, step, message }) => (
+                  <Button key={field} variant="outline" className="h-auto min-h-11 w-full justify-between whitespace-normal text-left"
+                    onClick={() => { focusField.current = field; setActiveStep(step); }}>
+                    {message}<ArrowRight className="size-4 shrink-0" aria-hidden="true" />
+                  </Button>
+                ))}
+              </div>}
+              <div className="space-y-1 rounded-md border p-3 text-sm [overflow-wrap:anywhere]">
+                <p className="font-semibold">{scenarioName && mode === "synthetic" ? scenarioName : location}</p>
+                <p>{scenarioName && mode === "synthetic" && `${location} · `}{points.length} ignition point{points.length === 1 ? "" : "s"}</p>
+                {mode === "synthetic" ? <>
+                  <p>{durationHours} h · {windSpeed} mph towards {windDirection}°</p>
+                  {weatherDetails}
+                  {bounds && <p className="text-xs tabular-nums text-muted-foreground">Bounds {bounds.west}, {bounds.south} → {bounds.east}, {bounds.north}</p>}
+                </> : mode === "bounded" ? <>
+                  {startAt && <p>Start {weatherTime(startAt)}</p>}
+                  {endAt && <p>End {weatherTime(endAt)}</p>}
+                  <p>{deltaTHours} h timestep</p>
+                </> : <p>Present / forecast · {durationHours} h · {deltaTHours} h timestep</p>}
+              </div>
+              {mode === "synthetic" && !scenarioId && (
+                <p className="text-xs text-muted-foreground">Saved scenarios exclude ignition points.</p>
+              )}
             </> : null}
             </fieldset>
             {sourceError ? <p role="alert" className="text-sm text-destructive">{sourceError}</p> : null}
             {submissionError ? <p role="alert" className="text-sm text-destructive">{submissionError}</p> : null}
           </CardContent></ScrollArea>
-          <section aria-label="Configuration summary" className="grid grid-cols-4 divide-x border-t bg-background text-center text-xs"><div className="p-2"><p className="text-muted-foreground">Region</p><p className="truncate font-medium">{location}</p></div><div className="p-2"><p className="text-muted-foreground">Ignitions</p><p className="tabular-nums">{points.length}</p></div><div className="p-2"><p className="text-muted-foreground">Weather</p><p>{mode === "synthetic" ? `${windSpeed} mph` : "Engine resolved"}</p></div><div className="p-2"><p className="text-muted-foreground">Time</p><p>{mode === "bounded" ? "UTC interval" : `${durationHours} h`}</p></div></section>
-          <CardFooter className="mt-auto flex-row justify-between border-t p-3"><Button variant="outline" disabled={currentStepIndex === 0 || isSubmitting} onClick={() => setActiveStep(SETUP_STEPS[currentStepIndex - 1])}><ArrowLeft aria-hidden="true" />Back</Button>{activeStep === "review" ? <Button disabled={Boolean(validationError) || isSubmitting} onClick={() => { void handleRun(); }}><Flame aria-hidden="true" />{isSubmitting ? "Submitting…" : "Run simulation"}</Button> : <Button onClick={() => setActiveStep(SETUP_STEPS[currentStepIndex + 1])}>Next<ArrowRight aria-hidden="true" /></Button>}</CardFooter>
+          {activeStep !== "review" && <section aria-label="Configuration summary" className="grid grid-cols-4 divide-x border-t bg-background text-center text-xs"><div className="p-2"><p className="text-muted-foreground">Region</p><p className="truncate font-medium">{location}</p></div><div className="p-2"><p className="text-muted-foreground">Ignitions</p><p className="tabular-nums">{points.length}</p></div><div className="p-2"><p className="text-muted-foreground">Weather</p><p>{mode === "synthetic" ? (baseWeatherVersion ? `${windSpeed} mph` : "Required") : "Automatic"}</p></div><div className="p-2"><p className="text-muted-foreground">Time</p><p>{mode === "bounded" ? "UTC interval" : `${durationHours} h`}</p></div></section>}
+          <CardFooter className="mt-auto flex-row justify-between gap-2 border-t p-3 @container/actions [&_button]:min-h-11 [&_button]:px-3">
+            <Button variant="outline" aria-label="Back" disabled={currentStepIndex === 0 || isSubmitting}
+              onClick={() => setActiveStep(SETUP_STEPS[currentStepIndex - 1])}>
+              <ArrowLeft aria-hidden="true" /><span className={activeStep === "review" && mode === "synthetic" && !scenarioId ? "hidden @[23rem]/actions:inline" : undefined}>Back</span>
+            </Button>
+            {activeStep === "review" ? (
+              <>
+                {mode === "synthetic" && !scenarioId && (
+                  <Button disabled={!canSave || isSubmitting} variant="outline" aria-label="Save scenario without running"
+                    onClick={() => { void handleSave(); }}>
+                    <Save aria-hidden="true" />
+                    {submission === "save" ? "Saving…" : "Save"}
+                  </Button>
+                )}
+                <Button disabled={issues.length > 0 || isSubmitting} aria-label="Run simulation"
+                  onClick={() => { void handleRun(); }}>
+                  <Flame aria-hidden="true" />
+                  {submission === "run" ? "Submitting…" : <span>Run<span className="hidden @[22rem]/actions:inline"> simulation</span></span>}
+                </Button>
+              </>
+            ) : (
+              <Button onClick={() => setActiveStep(SETUP_STEPS[currentStepIndex + 1])}>
+                Next<ArrowRight aria-hidden="true" />
+              </Button>
+            )}
+          </CardFooter>
         </Card>
-      </FloatingMapPanel>
-      <Dialog open={discardOpen} onOpenChange={setDiscardOpen}><DialogContent className={`${surfaceThemeClassName(theme)} surface-glass-overlay`}><DialogHeader><DialogTitle>Discard local changes?</DialogTitle><DialogDescription>This draft has not been saved to the Engine. Closing discards unsaved setup and ignition points.</DialogDescription></DialogHeader><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setDiscardOpen(false)}>Keep editing</Button><Button variant="destructive" onClick={onClose}>Discard changes</Button></div></DialogContent></Dialog>
+      </FloatingMapPanel>}
+      <Dialog open={discardOpen} onOpenChange={setDiscardOpen}><DialogContent className={`${surfaceThemeClassName(theme)} surface-glass-overlay`}><DialogHeader><DialogTitle>Discard local changes?</DialogTitle><DialogDescription>Closing discards unsaved changes and ignition points.</DialogDescription></DialogHeader><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setDiscardOpen(false)}>Keep editing</Button><Button variant="destructive" onClick={onClose}>Discard changes</Button></div></DialogContent></Dialog>
     </div>
   );
 }

@@ -29,6 +29,8 @@ interface RunDetailViewProps {
   sceneSlot: ReactNode;
   sceneReady: boolean;
   onBack: () => void;
+  theme: import("@geolibre/ui").SurfaceTheme;
+  runs: DigitalTwinRunRecord[];
   run: DigitalTwinRunRecord;
   canCancel?: boolean;
 }
@@ -55,12 +57,12 @@ function SummaryCard({
   value: string;
 }) {
   return (
-    <Card className="gap-3 px-4 py-4">
+    <Card className="min-w-0 gap-1 px-3 py-2">
       <div className="flex items-center justify-between gap-3">
         <span className="text-xs font-medium text-muted-foreground">{label}</span>
         <Icon aria-hidden="true" className="size-4 text-muted-foreground" />
       </div>
-      <strong className="text-xl font-semibold tracking-tight text-foreground">{value}</strong>
+      <strong className="text-base font-semibold tabular-nums tracking-tight text-foreground">{value}</strong>
     </Card>
   );
 }
@@ -71,7 +73,7 @@ function formatBurnedArea(value: number | null): string {
     : `${value.toLocaleString(undefined, { maximumFractionDigits: 2 })} ha`;
 }
 
-export function RunDetailView({ apiUrl, sceneControllerRef, sceneSlot, sceneReady, onBack, run, canCancel = false }: RunDetailViewProps) {
+export function RunDetailView({ apiUrl, sceneControllerRef, sceneSlot, sceneReady, onBack, run, runs, theme, canCancel = false }: RunDetailViewProps) {
   const [liveRun, setLiveRun] = useState(run);
 
   const [connection, setConnection] = useState<DigitalTwinRunConnection>("connecting");
@@ -129,15 +131,15 @@ export function RunDetailView({ apiUrl, sceneControllerRef, sceneSlot, sceneRead
       </header>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-5 p-5 lg:p-7">
-          <div className="space-y-1 rounded-md border p-3 text-sm" role="status">
+        <div className="space-y-3 px-5 py-3 lg:px-7">
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm" role="status">
             <p>{connection === "live" ? "Receiving live Engine updates" : connection === "settled" ? "Terminal state verified" : connection === "disconnected" ? "Disconnected · displayed results may be stale" : "Connecting to Engine…"}</p>
             <p className="text-xs text-muted-foreground">{lastSuccess ? `Last successful update: ${lastSuccess.toLocaleTimeString()}` : "No successful status update yet."}</p>
             {updateError ? <p className="text-destructive">{updateError}</p> : null}
             {cancelError ? <p role="alert" className="text-destructive">{cancelError}</p> : null}
             {liveRun.failureMessage ? <p className="text-destructive">{liveRun.failureMessage}</p> : null}
           </div>
-          <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5" aria-label="Run summary">
+          <section className="grid grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-5" aria-label="Run summary">
             <SummaryCard icon={MapPin} label="Region" value={liveRun.regionName} />
             <SummaryCard
               icon={Timer}
@@ -156,7 +158,7 @@ export function RunDetailView({ apiUrl, sceneControllerRef, sceneSlot, sceneRead
             />
             <SummaryCard
               icon={Waypoints}
-              label="Completed compute ticks"
+              label="Completed ticks"
               value={`${liveRun.completedTicks}${liveRun.expectedTicks === null ? "" : ` / ${liveRun.expectedTicks}`}`}
             />
           </section>
@@ -166,6 +168,8 @@ export function RunDetailView({ apiUrl, sceneControllerRef, sceneSlot, sceneRead
             sceneControllerRef={sceneControllerRef}
             sceneSlot={sceneSlot}
             sceneReady={sceneReady}
+            theme={theme}
+            runs={runs}
             run={liveRun}
           />
 

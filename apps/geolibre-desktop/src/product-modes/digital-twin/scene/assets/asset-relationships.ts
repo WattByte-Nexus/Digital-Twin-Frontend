@@ -3,6 +3,7 @@ import { TwinLocalFrame } from "../camera";
 import { assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, type TwinSceneObjectId, type TwinSceneOffset } from "../object-position";
 import type { TwinCoordinate } from "../types";
 import {
+  hasMeasuredCrown,
   networkPoint,
   previewConductorPaths,
   treeEnvelope,
@@ -10,7 +11,7 @@ import {
   type TwinSegmentedTreeAsset,
 } from "./network-geometry";
 
-type Infrastructure = Exclude<TwinNetworkAsset, TwinSegmentedTreeAsset>;
+type Infrastructure = Exclude<TwinNetworkAsset, { kind: "tree" }>;
 type Offsets = ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>;
 type Crown = { low: Vector3; high: Vector3 };
 type InfrastructureGeometry =
@@ -45,14 +46,14 @@ function previewVector(offsets: Offsets, assetId: string) {
   return new Vector3(east, up, north);
 }
 
-function crownGeometry(frame: TwinLocalFrame, asset: TwinSegmentedTreeAsset, offsets: Offsets): Crown {
+export function crownGeometry(frame: TwinLocalFrame, asset: TwinSegmentedTreeAsset, offsets: Offsets): Crown {
   const { center, size } = treeEnvelope(frame, asset);
   center.addInPlace(previewVector(offsets, asset.assetId));
   const half = new Vector3(Math.abs(size.x) / 2, Math.abs(size.y) / 2, Math.abs(size.z) / 2);
   return { low: center.subtract(half), high: center.add(half) };
 }
 
-function infrastructureGeometry(frame: TwinLocalFrame, asset: Infrastructure, offsets: Offsets): InfrastructureGeometry {
+export function infrastructureGeometry(frame: TwinLocalFrame, asset: Infrastructure, offsets: Offsets): InfrastructureGeometry {
   if (asset.kind === "power_line") return { kind: asset.kind, paths: previewConductorPaths(frame, asset, offsets) };
   const offset = previewVector(offsets, asset.assetId);
   return {
@@ -134,7 +135,7 @@ function closestOnShaft(box: Crown, base: Vector3, top: Vector3, radius: number)
   return { crown, infrastructure, distanceSquared: Vector3.DistanceSquared(crown, infrastructure) };
 }
 
-function closestPair(box: Crown, geometry: InfrastructureGeometry): ClosestPair | undefined {
+export function closestPair(box: Crown, geometry: InfrastructureGeometry): ClosestPair | undefined {
   if (geometry.kind === "power_pole") return closestOnShaft(box, geometry.base, geometry.top, geometry.radius);
   let best: ClosestPair | undefined;
   for (const path of geometry.paths) {
@@ -147,7 +148,7 @@ function closestPair(box: Crown, geometry: InfrastructureGeometry): ClosestPair 
   return best;
 }
 
-function infrastructureBounds(geometry: InfrastructureGeometry): Crown | undefined {
+export function infrastructureBounds(geometry: InfrastructureGeometry): Crown | undefined {
   const points = geometry.kind === "power_pole" ? [geometry.base, geometry.top] : geometry.paths.flat();
   if (!points.length) return undefined;
   const low = points[0].clone();
@@ -164,7 +165,7 @@ function infrastructureBounds(geometry: InfrastructureGeometry): Crown | undefin
   return { low, high };
 }
 
-function boxGapSquared(a: Crown, b: Crown) {
+export function boxGapSquared(a: Crown, b: Crown) {
   let squared = 0;
   for (const axis of AXES) {
     const gap = Math.max(a.low[axis] - b.high[axis], b.low[axis] - a.high[axis], 0);
@@ -219,6 +220,7 @@ export function deriveTwinAssetRelationships(
 ): TwinAssetRelationships {
   const nearest: TwinAssetRelationship[] = [];
   if (selected.kind === "tree") {
+    if (!hasMeasuredCrown(selected)) return { topology: [], nearest };
     const currentBox = crownGeometry(frame, selected, offsets);
     const importedBox = crownGeometry(frame, selected, EMPTY_SCENE_OFFSETS);
     const byKind = new Map<Infrastructure["kind"], Candidate<Infrastructure>>();
@@ -252,7 +254,7 @@ export function deriveTwinAssetRelationships(
   if (!bounds) return { topology, nearest };
   const importedGeometry = infrastructureGeometry(frame, selected, EMPTY_SCENE_OFFSETS);
   const candidates = assets.flatMap(asset => {
-    if (asset.kind !== "tree") return [];
+    if (!hasMeasuredCrown(asset)) return [];
     const box = crownGeometry(frame, asset, offsets);
     return [{ asset, box, lowerBound: boxGapSquared(box, bounds) }];
   }).sort((a, b) => a.lowerBound - b.lowerBound);
