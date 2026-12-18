@@ -548,6 +548,8 @@ test("visualization and raw points preserve the selected span, camera and loaded
   const tileCount = requests.length;
   await switchTo("Engineering");
   await picker.click();
+  await expect(page.getByRole("menuitemradio")).toHaveText(["Realistic", "Engineering", "Risk"]);
+  await expect(page.getByRole("menuitemcheckbox", { name: "Raw LiDAR points" })).toHaveText("Raw LiDAR points");
   await page.getByRole("menuitemcheckbox", { name: "Raw LiDAR points" }).click();
   await expect(canvas).toHaveAttribute("data-point-style", "raw");
   await switchTo("Risk");

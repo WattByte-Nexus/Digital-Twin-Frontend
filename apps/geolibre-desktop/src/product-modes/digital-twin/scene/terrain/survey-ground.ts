@@ -9,12 +9,13 @@ export interface SurveyGround {
   readonly latitudeStep: number;
   readonly stride: number;
   readonly height: number;
+  readonly padding: number;
   readonly coverage: Float32Array;
   readonly weightedElevations: Float32Array;
 }
 
 const TRANSITION_CELLS = 3;
-const MAX_PADDED_NODES = 1_048_576;
+export const MAX_PADDED_NODES = 1_048_576;
 
 // Fill two rings of missing nodes. The third ring remains at zero influence,
 // letting bilinear sampling ease continuously into the background.
@@ -97,7 +98,7 @@ export function parseSurveyGround(input: unknown): SurveyGround | undefined {
       Math.min(90, north + latitudeStep * TRANSITION_CELLS),
     ],
     elevationRange: [low, high],
-    longitudeStep, latitudeStep, stride, height, coverage, weightedElevations,
+    longitudeStep, latitudeStep, stride, height, padding: TRANSITION_CELLS, coverage, weightedElevations,
   };
 }
 
@@ -119,8 +120,8 @@ export function surveyGroundHeight(
 ): number | undefined {
   const [west, south, east, north] = grid.coverageBounds;
   if (!(longitude >= west && longitude <= east && latitude >= south && latitude <= north)) return undefined;
-  const x = (longitude - grid.bounds[0]) / grid.longitudeStep + TRANSITION_CELLS;
-  const y = (latitude - grid.bounds[1]) / grid.latitudeStep + TRANSITION_CELLS;
+  const x = (longitude - grid.bounds[0]) / grid.longitudeStep + grid.padding;
+  const y = (latitude - grid.bounds[1]) / grid.latitudeStep + grid.padding;
   if (x < 0 || x >= grid.stride - 1 || y < 0 || y >= grid.height - 1) return undefined;
   const column = Math.floor(x);
   const row = Math.floor(y);

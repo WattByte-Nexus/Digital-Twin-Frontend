@@ -12,6 +12,7 @@ import { fetchDigitalTwinAssets, type DigitalTwinTreeAsset } from "../apps/geoli
 import { createTwinCamera, TwinLocalFrame } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
 import { conductorPaths, networkPoint, previewConductorFrame, previewConductorPaths, selectTwinNetworkAssets, surveyNeighborhood, usesMeasuredPath } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-geometry";
 import { reviewCrownGaps } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/risk-review";
+import { NETWORK_RENDERING_GROUP } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/rendering-groups";
 import { createNetworkLayer } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-layer";
 import { assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, setSceneOffset } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/object-position";
 
@@ -36,6 +37,8 @@ test("API poles and conductor paths retain surveyed elevations, dimensions, lean
     const poles = f.assets.filter(asset => asset.kind === "power_pole");
     for (const asset of poles) {
       const mesh = f.scene.getMeshByName(`network-pole:${asset.assetId}`)!;
+      assert.equal(mesh.renderingGroupId, NETWORK_RENDERING_GROUP);
+      assert.equal(f.scene.getMeshByName(`network-pole-head:${asset.assetId}`)!.renderingGroupId, NETWORK_RENDERING_GROUP);
       const matrix = mesh.computeWorldMatrix(true);
       assert.ok(Vector3.Distance(Vector3.TransformCoordinates(new Vector3(0, -0.5, 0), matrix), networkPoint(f.navigation.getFrame(), asset.base)) < 1e-5);
       assert.ok(Vector3.Distance(Vector3.TransformCoordinates(new Vector3(0, 0.5, 0), matrix), networkPoint(f.navigation.getFrame(), asset.top)) < 1e-5);
@@ -70,6 +73,7 @@ test("Golden displays 28 pickable spans at 31 pole heads without dangling wire t
     const connected = new Set<string>();
     const strokes = f.scene.getMeshByName("network-conductor-strokes")!;
     assert.ok(strokes.isVisible && strokes.isEnabled());
+    assert.equal(strokes.renderingGroupId, NETWORK_RENDERING_GROUP);
     const positions = strokes.getVerticesData(VertexBuffer.PositionKind)!;
     const frame = f.navigation.getFrame();
     assert.equal(lines.length, 28);
