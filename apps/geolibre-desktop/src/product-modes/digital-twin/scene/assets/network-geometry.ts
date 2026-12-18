@@ -5,7 +5,8 @@ import type { TwinCoordinate } from "../types";
 import { assetSceneId, IMPORTED_POSITION, type TwinSceneObjectId, type TwinSceneOffset } from "../object-position";
 
 export type TwinSegmentedTreeAsset = DigitalTwinTreeAsset & { segmentation: NonNullable<DigitalTwinTreeAsset["segmentation"]> };
-export type TwinNetworkAsset = DigitalTwinPowerPoleAsset | DigitalTwinPowerLineAsset | TwinSegmentedTreeAsset;
+type TwinPowerLine = DigitalTwinPowerLineAsset & { poleTops?: DigitalTwinPowerLineAsset["coordinates"] };
+export type TwinNetworkAsset = DigitalTwinPowerPoleAsset | TwinPowerLine | TwinSegmentedTreeAsset;
 export const EMPTY_NETWORK_ASSETS: readonly TwinNetworkAsset[] = [];
 
 export function surveyAssociatedAssets(assets: readonly TwinNetworkAsset[], datasetId: string) {
@@ -49,29 +50,46 @@ export function surveyNeighborhood(assets: readonly TwinNetworkAsset[], datasetI
   };
 }
 
-/** Keep the canonical identities and measured geometry; never invent supports. */
+/** Draw published connections at the measured pole heads, keeping calculation coordinates intact. */
 export function selectTwinNetworkAssets(assets: readonly DigitalTwinAsset[], regionId: string): TwinNetworkAsset[] {
-  const ids = new Set<string>();
+  const byId = new Map<string, DigitalTwinAsset>();
   for (const asset of assets) {
     if (asset.regionId !== regionId) throw new Error("Asset response belongs to another region.");
-    if (ids.has(asset.assetId)) throw new Error("Asset response contains duplicate identities.");
-    ids.add(asset.assetId);
+    if (byId.has(asset.assetId)) throw new Error("Asset response contains duplicate identities.");
+    byId.set(asset.assetId, asset);
   }
-  return assets.filter((asset): asset is TwinNetworkAsset => asset.kind !== "tree" || asset.segmentation != null);
+  const connectedCaptures = new Set<string>();
+  const scene = assets.filter((asset): asset is TwinNetworkAsset => asset.kind !== "tree" || asset.segmentation != null).map<TwinNetworkAsset>(asset => {
+    if (asset.kind !== "power_line" || !asset.supportIds || asset.measuredPath) return asset;
+    const capture = asset.sourceRef?.match(/^(point-cloud:[^:]+:[^:]+):connection:/)?.[1];
+    if (!capture) return asset;
+    const [start, end] = asset.supportIds.map(id => byId.get(id));
+    if (start?.kind !== "power_pole" || end?.kind !== "power_pole"
+      || !start.sourceRef.startsWith(`${capture}:pole:`) || !end.sourceRef.startsWith(`${capture}:pole:`)) return asset;
+    connectedCaptures.add(capture);
+    return { ...asset, poleTops: [start.top, end.top] };
+  });
+  // Unattached traces are evidence for the computed network, not additional spans.
+  return scene.filter(asset => {
+    if (asset.kind !== "power_line" || asset.supportIds || !asset.measuredPath) return true;
+    const capture = asset.sourceRef?.match(/^(point-cloud:[^:]+:[^:]+):wire:/)?.[1];
+    return !capture || !connectedCaptures.has(capture);
+  });
 }
 
 export function networkAssetGeometryKey(asset: TwinNetworkAsset): string {
   if (asset.kind === "tree") return JSON.stringify([asset.assetId, asset.regionId, asset.kind, asset.segmentation, asset.sourceRef]);
   return JSON.stringify(asset.kind === "power_pole"
     ? [asset.assetId, asset.regionId, asset.kind, asset.base, asset.top, asset.radiusM]
-    : [asset.assetId, asset.regionId, asset.kind, asset.coordinates, asset.measuredPath, asset.supportIds, asset.conductorOffsetsM]);
+    : [asset.assetId, asset.regionId, asset.kind, asset.poleTops ?? asset.coordinates, asset.measuredPath, asset.supportIds, asset.conductorOffsetsM]);
 }
 
 export function networkPoint(frame: TwinLocalFrame, point: DigitalTwinPowerPoleAsset["base"]): Vector3 {
   return frame.toWorld({ longitude: point.lon, latitude: point.lat, elevation: point.elevationM });
 }
 
-export function conductorPaths(frame: TwinLocalFrame, asset: DigitalTwinPowerLineAsset): Vector3[][] {
+export function conductorPaths(frame: TwinLocalFrame, asset: TwinPowerLine): Vector3[][] {
+  if (asset.poleTops) return [asset.poleTops.map(point => networkPoint(frame, point))];
   // An attached span uses the canonical supports and keeps every interior path point when anchored there.
   // A fragment without supports retains all of its imported points.
   if (asset.supportIds || asset.measuredPath) {
@@ -109,7 +127,7 @@ function pathLengths(path: readonly Vector3[]) {
 /** Apply local preview translations to imported paths without changing their samples or anchors. */
 export function previewConductorPaths(
   frame: TwinLocalFrame,
-  asset: DigitalTwinPowerLineAsset,
+  asset: TwinPowerLine,
   offsets: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>,
 ): Vector3[][] {
   const paths = conductorPaths(frame, asset);
@@ -123,7 +141,7 @@ export function previewConductorPaths(
     return paths;
   }
 
-  const firstAnchor = networkPoint(frame, asset.coordinates[0]);
+  const firstAnchor = networkPoint(frame, (asset.poleTops ?? asset.coordinates)[0]);
   const spanOffset = span ?? IMPORTED_POSITION;
   for (const path of paths) {
     const reversed = Vector3.DistanceSquared(path[0], firstAnchor) > Vector3.DistanceSquared(path[path.length - 1], firstAnchor);
@@ -149,10 +167,10 @@ const finiteCoordinate = (coordinate: TwinCoordinate) =>
 
 /** Frame the visible preview and anchor selection halfway along one displayed path. */
 export function previewConductorFrame(
-  asset: DigitalTwinPowerLineAsset,
+  asset: TwinPowerLine,
   offsets: ReadonlyMap<TwinSceneObjectId, TwinSceneOffset>,
 ) {
-  const anchor = asset.coordinates[0];
+  const anchor = (asset.poleTops ?? asset.coordinates)[0];
   const frame = new TwinLocalFrame({ longitude: anchor.lon, latitude: anchor.lat, elevation: anchor.elevationM });
   const paths = previewConductorPaths(frame, asset, offsets);
   const path = paths.find(points => points.length > 0);

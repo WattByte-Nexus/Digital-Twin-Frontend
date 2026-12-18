@@ -82,7 +82,7 @@ export function sceneObjectImportedPoint(object: SceneObject, surveyCenter?: Twi
     const [west, south, bottom, east, north, top] = object.segmentation.bounds;
     return { longitude: (west + east) / 2, latitude: (south + north) / 2, elevation: (bottom + top) / 2 };
   }
-  const [start, end] = object.kind === "power_pole" ? [object.base, object.top] : object.coordinates;
+  const [start, end] = object.kind === "power_pole" ? [object.base, object.top] : object.poleTops ?? object.coordinates;
   return {
     longitude: (start.lon + end.lon) / 2,
     latitude: (start.lat + end.lat) / 2,
@@ -286,6 +286,7 @@ function SceneObjectMetadata({ object, sampling }: { object: SceneObject; sampli
               {object.name && object.name !== objectTitle(object) ? <PropertyRow label="Survey span" value={object.name} /> : null}
               {object.conductor ? <PropertyRow label="Span length" value={meters(object.conductor.spanLengthM)} /> : null}
               {object.supportIds ? <PropertyRow label="Supports" value={object.supportIds.join(", ")} /> : null}
+              {object.poleTops && <PropertyRow label="Displayed endpoints" value="Measured pole tops" />}
               <PropertyRow label="Imported start" value={location(object.coordinates[0].lon, object.coordinates[0].lat)} />
               <PropertyRow label="Imported end" value={location(object.coordinates[1].lon, object.coordinates[1].lat)} />
               {object.measuredPath ? <PropertyRow label="Path vertices" value={object.measuredPath.length} /> : null}

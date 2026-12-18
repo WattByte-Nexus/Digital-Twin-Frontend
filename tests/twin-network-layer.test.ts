@@ -6,6 +6,7 @@ import { Vector3 } from "@babylonjs/core/Maths/math.vector";
 import { Color3 } from "@babylonjs/core/Maths/math.color";
 import { Ray } from "@babylonjs/core/Culling/ray";
 import { VertexBuffer } from "@babylonjs/core/Buffers/buffer";
+import goldenSurvey from "./fixtures/golden-survey-network.json";
 import fixtures from "./fixtures/twin-network-assets.json";
 import { fetchDigitalTwinAssets } from "../apps/geolibre-desktop/src/lib/digital-twin-assets";
 import { createTwinCamera, TwinLocalFrame } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
@@ -13,9 +14,9 @@ import { conductorPaths, networkPoint, previewConductorFrame, previewConductorPa
 import { createNetworkLayer } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/network-layer";
 import { assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, setSceneOffset } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/object-position";
 
-async function fixture() {
+async function fixture(records: readonly unknown[] = fixtures) {
   const assets = selectTwinNetworkAssets(await fetchDigitalTwinAssets("http://engine.test", "golden-co", {
-    fetchImpl: async () => Response.json(fixtures),
+    fetchImpl: async () => Response.json(records),
   }), "golden-co");
   const engine = new NullEngine();
   const scene = new Scene(engine);
@@ -53,6 +54,64 @@ test("API poles and conductor paths retain surveyed elevations, dimensions, lean
     assert.equal(f.scene.getMeshByName("network-conductors"), lines);
     assert.deepEqual(lines.getVerticesData(VertexBuffer.PositionKind), positions);
   } finally { f.dispose(); }
+});
+
+test("Golden displays 28 pickable spans at 31 pole heads without dangling wire traces", async () => {
+  const f = await fixture(goldenSurvey);
+  try {
+    // Inspect at street scale so pole markers don't cover the shortest spans.
+    f.navigation.camera.radius = 50;
+    f.layer.setAssets(f.assets);
+    const lines = f.assets.filter(asset => asset.kind === "power_line");
+    const poles = f.assets.filter(asset => asset.kind === "power_pole");
+    const connected = new Set<string>();
+    const strokes = f.scene.getMeshByName("network-conductor-strokes")!;
+    assert.ok(strokes.isVisible && strokes.isEnabled());
+    const positions = strokes.getVerticesData(VertexBuffer.PositionKind)!;
+    const frame = f.navigation.getFrame();
+    assert.equal(lines.length, 28);
+    const tops = new Map(poles.map(pole => [pole.assetId, pole.top]));
+    let vertex = 0;
+    for (const line of lines) {
+      assert.ok(line.supportIds);
+      const [path] = previewConductorPaths(frame, line, EMPTY_SCENE_OFFSETS);
+      const [start, end] = line.supportIds.map(id => networkPoint(frame, tops.get(id)!));
+      const rendered = (index: number) => Vector3.FromArray(positions, (vertex + index) * 6);
+      assert.ok(Vector3.Distance(rendered(0), start) < 0.001, line.assetId);
+      assert.ok(Vector3.Distance(rendered(path.length - 1), end) < 0.001, line.assetId);
+      for (const id of line.supportIds) connected.add(id);
+      const edge = Math.floor(path.length / 2);
+      const midpoint = Vector3.Center(rendered(edge - 1), rendered(edge));
+      const ray = new Ray(midpoint.add(Vector3.Up()), Vector3.Down(), 2);
+      assert.equal(f.layer.pick(ray, 0.01)?.id, assetSceneId(line.assetId));
+      vertex += path.length;
+    }
+    assert.equal(positions.length, vertex * 6);
+    assert.equal(poles.length, 31);
+    assert.deepEqual(connected, new Set(poles.map(pole => pole.assetId)));
+  } finally { f.dispose(); }
+});
+
+test("only resolved computed connections replace raw traces from their own capture", async () => {
+  const catalog = await fetchDigitalTwinAssets("http://engine.test", "golden-co", {
+    fetchImpl: async () => Response.json(goldenSurvey),
+  });
+  const traces = catalog.filter(asset => asset.kind === "power_line" && asset.measuredPath);
+  const span = catalog.find(asset => asset.kind === "power_line" && asset.supportIds)!;
+  assert.ok(span.kind === "power_line" && span.supportIds);
+  const other = { ...traces[0], assetId: "other", sourceRef: "point-cloud:golden-loop-route:other:wire:1" };
+  const original = structuredClone(catalog);
+  const scene = selectTwinNetworkAssets([other, ...catalog].reverse(), "golden-co");
+  assert.ok(scene.includes(other));
+  assert.equal(traces.length, 11);
+  assert.ok(traces.every(trace => !scene.includes(trace)));
+  assert.deepEqual(catalog, original);
+  const displayed = scene.find(asset => asset.assetId === span.assetId)!;
+  assert.ok(displayed.kind === "power_line" && displayed.poleTops);
+  assert.deepEqual(displayed.coordinates, span.coordinates);
+  assert.notDeepEqual(displayed.poleTops, span.coordinates);
+  const unresolved = [span, ...traces];
+  assert.deepEqual(selectTwinNetworkAssets(unresolved, "golden-co"), unresolved);
 });
 
 test("conductor bundle offsets are metric and measured fragments are not duplicated", async () => {
