@@ -1,5 +1,6 @@
 import { Badge, Button } from "@geolibre/ui";
 import { accountRoleLabel, type DigitalTwinAccessContext } from "../access";
+import { SignInForm } from "../SignInForm";
 import {
   featureName,
   type Account,
@@ -122,9 +123,11 @@ export function AccountPanel({
             </p>
           </>
         ) : null}
-        <Button asChild variant="outline">
-          <a href="/api/digital-twin/sign-in">Account recovery and sign in</a>
-        </Button>
+        <SignInForm returnTo="/account">
+          <Button type="submit" variant="outline">
+            Account recovery and sign in
+          </Button>
+        </SignInForm>
       </Section>
       {query.data?.organization?.is_trial && access.accessState === "active" ? (
         <ExtensionsPanel

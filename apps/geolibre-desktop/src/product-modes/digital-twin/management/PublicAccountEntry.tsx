@@ -1,5 +1,6 @@
 import { Button, Input, Label, Textarea } from "@geolibre/ui";
 import { useEffect, useId, useState } from "react";
+import { SignInForm } from "../SignInForm";
 import { digitalTwinAccountEndpoint } from "./client";
 import { Field, formValues, Section } from "./shared";
 export function PublicAccountEntry({ activate }: { activate: boolean }) {
@@ -38,9 +39,9 @@ export function PublicAccountEntry({ activate }: { activate: boolean }) {
                   ? "Account activation confirmed. Sign in to continue."
                   : "Your request was received. The trial team will follow up by email."}
               </p>
-              <Button asChild>
-                <a href="/api/digital-twin/sign-in">Sign in</a>
-              </Button>
+              <SignInForm returnTo="/">
+                <Button type="submit">Sign in</Button>
+              </SignInForm>
             </div>
           ) : (
             <form

@@ -1,6 +1,29 @@
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-test("signed-out sign-in link supplies the active frontend origin", async ({
+
+/** Follow the visible control and check the exact request sent to the hosted API. */
+async function expectSignIn(page: Page, returnTo: string, name = "Sign in") {
+  const { origin } = new URL(page.url());
+  await page.route("**/api/digital-twin/sign-in*", (route) =>
+    route.fulfill({ status: 200, contentType: "text/plain", body: "Login started" })
+  );
+  const control = page.getByText(name, { exact: true });
+  // Simulate browsers that clean query parameters from links before navigation.
+  await control.evaluate((element) => {
+    if (element instanceof HTMLAnchorElement) element.search = "";
+  });
+  await control.click();
+  await expect(page.getByText("Login started")).toBeVisible();
+  const destination = new URL(page.url());
+  expect(destination.origin).toBe(origin);
+  expect(destination.pathname).toBe("/api/digital-twin/sign-in");
+  expect([...destination.searchParams]).toHaveLength(2);
+  expect(destination.searchParams.get("frontendOrigin")).toBe(origin);
+  expect(destination.searchParams.get("returnTo")).toBe(returnTo);
+  expect(destination.hash).toBe("");
+}
+
+test("signed-out sign-in sends only the current origin and route", async ({
   page,
 }) => {
   await page.route("**/api/digital-twin/access", (route) =>
@@ -9,31 +32,8 @@ test("signed-out sign-in link supplies the active frontend origin", async ({
       json: { detail: "Authentication is required." },
     })
   );
-  await page.route("**/api/digital-twin/sign-in?**", (route) => {
-    const url = new URL(route.request().url());
-    const permitted = url.searchParams.get("frontendOrigin") === url.origin;
-    return route.fulfill({
-      status: permitted ? 200 : 400,
-      contentType: "text/plain",
-      body: permitted
-        ? "Identity provider reached"
-        : "Frontend origin is not permitted.",
-    });
-  });
   await page.goto("/admin?private=omit-this#fragment");
-  const signIn = page.getByRole("link", { name: "Sign in", exact: true });
-  await expect(signIn).toBeVisible();
-  await signIn.click();
-  await expect(
-    page.getByText("Identity provider reached", { exact: true })
-  ).toBeVisible();
-  const destination = new URL(page.url());
-  expect(destination.searchParams.get("frontendOrigin")).toBe(
-    destination.origin
-  );
-  expect(destination.searchParams.get("returnTo")).toBe("/admin");
-  expect(destination.searchParams.has("private")).toBe(false);
-  expect(destination.hash).toBe("");
+  await expectSignIn(page, "/admin");
 });
 
 const account = {
@@ -343,6 +343,7 @@ test("public applications submit without mounting protected workspaces", async (
     reason: "Wildfire scenarios",
     website: "",
   });
+  await expectSignIn(page, "/");
 });
 test("activation removes invitation secrets from the address bar and submits them only to activation", async ({
   page,
@@ -379,6 +380,7 @@ test("activation removes invitation secrets from the address bar and submits the
     token: "invitation-secret",
     password: "UniquePassword!234",
   });
+  await expectSignIn(page, "/");
 });
 
 test("web trial review requires an owned decision and a separate provisioning confirmation", async ({
@@ -619,6 +621,7 @@ test("product account displays elapsed compute separately from configured storag
   await expect(
     page.getByRole("tab", { name: "Staff", exact: true })
   ).toHaveCount(0);
+  await expectSignIn(page, "/account", "Account recovery and sign in");
 });
 
 test("invitation delivery failures stay distinct from account activation and allow a safe resend", async ({
