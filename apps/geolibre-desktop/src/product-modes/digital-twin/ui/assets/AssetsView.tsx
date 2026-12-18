@@ -6,6 +6,11 @@ import {
   CardDescription,
   CardHeader,
   CardTitle,
+  Empty,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle,
   FilterSearch,
   Input,
   Label,
@@ -36,6 +41,8 @@ import {
 import {
   Activity,
   Cable,
+  Copy,
+  UtilityPole,
   ChevronRight,
   CircleAlert,
   CloudSun,
@@ -70,23 +77,23 @@ import {
   type DigitalTwinAssetPatch,
 } from "../../../../lib/digital-twin-assets";
 
+import { assetKey, assetName, kindLabel, matchesAssetQuery, mergeCatalog, type CatalogAsset } from "./asset-catalog";
+
 export type DigitalTwinAssetRegion = DigitalTwinRegion & { status: "draft" | "published" };
 
 type AssetKind = DigitalTwinAsset["kind"];
 type SortKey = "name" | "region" | "type";
 type SortDirection = "asc" | "desc";
-type PanelMode = "view" | "add" | "edit" | null;
-
-interface CatalogAsset {
-  asset: DigitalTwinAsset;
-  regionName: string;
-}
+type PanelMode = "add" | "edit" | null;
 
 interface AssetsViewProps {
   canManage: boolean;
   apiUrl: string;
+  activeRegionId: string;
+  initialQuery: string;
+  onShowOnMap: (asset: DigitalTwinAsset) => void;
   location: string;
-  onOpenAsset: (assetId: string) => void;
+  onOpenAsset: (assetId: string, regionId?: string) => void;
   regions: readonly DigitalTwinAssetRegion[];
   theme: SurfaceTheme;
 }
@@ -121,18 +128,7 @@ function assetIdFromLocation(location: string): string | null {
   }
 }
 
-function assetName(asset: DigitalTwinAsset): string {
-  if (asset.kind === "power_pole") return `Power pole ${asset.assetId}`;
-  if (asset.kind === "power_line")
-    return asset.name ?? `Power line ${asset.assetId}`;
-  return asset.species
-    ? asset.species.replaceAll("_", " ")
-    : `Tree ${asset.assetId}`;
-}
-
-function kindLabel(kind: AssetKind): string {
-  return kind === "power_line" ? "Power line" : kind === "power_pole" ? "Power pole" : "Tree";
-}
+const assetIcons = { power_line: Cable, power_pole: UtilityPole, tree: TreePine };
 
 function editorDraft(
   asset: DigitalTwinAsset | null,
@@ -369,8 +365,11 @@ function AssetEditor({
   const overlay = `${surfaceThemeClassName(theme)} surface-glass-overlay`;
   return (
     <aside
+      onKeyDown={(event) => {
+        if (event.key === "Escape" && !event.defaultPrevented && !saving) onCancel();
+      }}
       aria-label={mode === "add" ? "Add assets" : "Edit asset"}
-      className="flex min-h-0 w-[420px] shrink-0 flex-col border-l border-separator bg-card"
+      className="absolute inset-y-0 right-0 z-10 flex min-h-0 w-full shrink-0 flex-col border-l border-separator bg-card lg:static lg:z-auto lg:w-[420px]"
     >
       <header className="flex items-start justify-between gap-3 border-b border-separator p-5">
         <div>
@@ -379,12 +378,15 @@ function AssetEditor({
           </h2>
           <p className="mt-1 text-sm text-muted-foreground">
             {mode === "add"
-              ? "Import a validated asset batch into a draft region."
-              : "Changes are saved directly to the Digital Twin API."}
+              ? "Import a CSV file into a draft region."
+              : "Save changes to the draft region."}
           </p>
         </div>
         <Button
           aria-label="Close editor"
+          autoFocus
+          disabled={saving}
+          className="size-11"
           onClick={onCancel}
           size="icon"
           variant="ghost"
@@ -421,7 +423,7 @@ function AssetEditor({
                   <Label htmlFor="asset-csv">Asset CSV</Label>
                   <Input
                     accept=".csv,text/csv"
-                    className="sr-only"
+                    className="peer sr-only"
                     id="asset-csv"
                     onChange={(event) => {
                       setFile(event.target.files?.[0] ?? null);
@@ -431,7 +433,7 @@ function AssetEditor({
                     type="file"
                   />
                   <Label
-                    className="flex min-h-36 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/40 p-5 text-center transition-colors hover:bg-muted/70 focus-within:ring-2 focus-within:ring-ring"
+                    className="flex min-h-36 cursor-pointer flex-col items-center justify-center rounded-lg border border-dashed border-border bg-muted/40 p-5 text-center transition-colors hover:bg-muted/70 peer-focus-visible:ring-2 peer-focus-visible:ring-ring"
                     htmlFor="asset-csv"
                   >
                     {file ? (
@@ -473,8 +475,7 @@ function AssetEditor({
                   </code>
                   <p className="text-xs leading-5 text-muted-foreground">
                     Types are <code>tree</code> or <code>power_line</code>.
-                    Properties and coordinates must be JSON; coordinates use
-                    GeoJSON longitude, latitude order.
+                    Use JSON for properties and coordinates. Enter longitude before latitude.
                   </p>
                 </div>
               </div>
@@ -664,11 +665,39 @@ function AssetEditor({
   );
 }
 
+function CopyAssetId({ id }: { id: string }) {
+  const [feedback, setFeedback] = useState("");
+  useEffect(() => {
+    if (!feedback) return;
+    const timer = setTimeout(() => setFeedback(""), 3000);
+    return () => clearTimeout(timer);
+  }, [feedback]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(id);
+      setFeedback("ID copied");
+    } catch {
+      setFeedback("Copy failed");
+    }
+  };
+
+  return (
+    <Button className="min-h-11" variant="outline" onClick={copy}>
+      <Copy aria-hidden="true" className="size-4" />
+      <span role="status">{feedback || "Copy ID"}</span>
+    </Button>
+  );
+}
+
 function AssetProperties({
   apiUrl,
   asset,
   onClose,
+  onShowOnMap,
   onDeleted,
+  published,
+  onRetry,
   onEdit,
   regionName,
   editable,
@@ -676,11 +705,18 @@ function AssetProperties({
   apiUrl: string;
   asset: DigitalTwinAsset;
   onClose: () => void;
+  onShowOnMap: AssetsViewProps["onShowOnMap"];
+  published: boolean;
+  onRetry: (() => void) | null;
   onDeleted: () => void;
   onEdit: () => void;
   regionName: string;
   editable: boolean;
 }) {
+  const closeButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    closeButton.current?.focus();
+  }, []);
   const deletionLock = useRef(false);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -698,12 +734,15 @@ function AssetProperties({
       deletionLock.current = false; setDeleting(false);
     }
   };
-  const Icon = asset.kind === "power_line" ? Cable : TreePine;
+  const Icon = assetIcons[asset.kind];
   const physics = asset.kind === "power_line" ? asset.latestPhysics : null;
   return (
     <aside
+      onKeyDown={(event) => {
+        if (event.key === "Escape") onClose();
+      }}
       aria-label={`Properties for ${assetName(asset)}`}
-      className="flex min-h-0 w-[420px] shrink-0 flex-col border-l border-separator bg-card"
+      className="absolute inset-y-0 right-0 z-10 flex min-h-0 w-full shrink-0 flex-col border-l border-separator bg-card lg:static lg:z-auto lg:w-[420px]"
     >
       <header className="p-4">
         <div className="flex items-start gap-3">
@@ -712,16 +751,17 @@ function AssetProperties({
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex flex-wrap items-center gap-2">
-              <h2 className="truncate text-base font-semibold">
+              <h2 className="break-all text-base font-semibold">
                 {assetName(asset)}
               </h2>
               <Badge variant="outline">{kindLabel(asset.kind)}</Badge>
             </div>
             <p className="mt-1 truncate font-mono text-xs text-muted-foreground">
-              {asset.assetId} · {regionName}
+              {assetName(asset) !== asset.assetId && `${asset.assetId} · `}{regionName}
             </p>
           </div>
           <Button
+            ref={closeButton}
             aria-label="Close properties"
             className="-mr-2 -mt-2 size-11 shrink-0"
             onClick={onClose}
@@ -731,9 +771,30 @@ function AssetProperties({
             <X aria-hidden="true" />
           </Button>
         </div>
-        <Button className="mt-4 min-h-11 w-full" onClick={onEdit} disabled={!editable || asset.kind === "power_pole"}>
-          Edit properties
-        </Button>
+        <div className="mt-4 flex gap-2">
+          <Button className="min-h-11 flex-1" onClick={() => onShowOnMap(asset)}>
+            <MapPin aria-hidden="true" className="size-4" />
+            Show on map
+          </Button>
+          <CopyAssetId id={asset.assetId} />
+        </div>
+        {editable ? (
+          <Button className="mt-2 min-h-11 w-full" variant="outline" onClick={onEdit}>
+            Edit properties
+          </Button>
+        ) : (
+          <p className="mt-3 text-xs text-muted-foreground">
+            {published ? "Assets in published regions are read-only."
+              : asset.kind === "power_pole" ? "Measured poles are read-only."
+              : "You have read-only access to this region."}
+          </p>
+        )}
+        {onRetry && (
+          <div className="mt-3 flex items-center gap-2 text-xs" role="alert">
+            <span>Couldn’t refresh details. Showing the last known values.</span>
+            <Button className="min-h-11" onClick={onRetry} variant="outline">Retry</Button>
+          </div>
+        )}
       </header>
       <Separator />
       <Tabs className="min-h-0 flex-1 gap-0" defaultValue="properties">
@@ -977,7 +1038,7 @@ function AssetProperties({
                 <p className="mx-auto mt-1 max-w-[32ch] text-xs leading-relaxed text-muted-foreground">
                   {asset.kind === "power_line"
                     ? "Run a scenario to calculate wind response for this conductor span."
-                    : "Environmental calculations are not available for this tree asset."}
+                    : "Environmental results are available only for power lines."}
                 </p>
               </div>
             )}
@@ -1043,7 +1104,7 @@ function AssetProperties({
                 />
               </section>
             ) : null}
-            {asset.kind === "tree" ? (
+            {asset.sourceRef ? (
               <section>
                 <AssetSectionHeading>Source record</AssetSectionHeading>
                 <PropertyRows
@@ -1059,8 +1120,7 @@ function AssetProperties({
           </TabsContent>
         </ScrollArea>
       </Tabs>
-      <Separator />
-      <footer className="p-3">
+      {editable && <footer className="border-t border-separator p-3">
         {error ? (
           <p className="mb-2 px-2 text-sm text-destructive" role="alert">
             {error}
@@ -1068,14 +1128,14 @@ function AssetProperties({
         ) : null}
         <Button
           className="min-h-11 w-full text-destructive hover:text-destructive"
-          disabled={deleting || !editable || asset.kind === "power_pole"}
+          disabled={deleting}
           onClick={() => void remove()}
           variant="ghost"
         >
           <Trash2 />
           {deleting ? "Deleting…" : "Delete asset"}
         </Button>
-      </footer>
+      </footer>}
     </aside>
   );
 }
@@ -1083,6 +1143,9 @@ function AssetProperties({
 export function AssetsView({
   canManage,
   apiUrl,
+  activeRegionId,
+  initialQuery,
+  onShowOnMap,
   location,
   onOpenAsset,
   regions,
@@ -1091,8 +1154,12 @@ export function AssetsView({
   const [assets, setAssets] = useState<CatalogAsset[]>([]);
   const [requestKey, setRequestKey] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-  const [query, setQuery] = useState("");
+  const [failedRegions, setFailedRegions] = useState<string[]>([]);
+  const [failedDetail, setFailedDetail] = useState<{ assetId: string; regionId: string } | null>(null);
+  const [detailRequest, setDetailRequest] = useState(0);
+  const [query, setQuery] = useState(initialQuery);
+  const opener = useRef<HTMLButtonElement>(null);
+  const catalogHeading = useRef<HTMLHeadingElement>(null);
   const [regionFilter, setRegionFilter] = useState("all");
   const [typeFilter, setTypeFilter] = useState<AssetKind | "all">("all");
   const [sortKey, setSortKey] = useState<SortKey>("name");
@@ -1100,93 +1167,68 @@ export function AssetsView({
   const [panelMode, setPanelMode] = useState<PanelMode>(null);
   const selectedId = assetIdFromLocation(location);
   const selected =
-    assets.find((item) => item.asset.assetId === selectedId) ?? null;
+    assets.find(({ asset }) => asset.assetId === selectedId && asset.regionId === activeRegionId) ?? null;
   const selectedRegionId = selected?.asset.regionId ?? null;
   const editableRegions = regions.filter((region) => canManage && region.status === "draft");
-  const selectedEditable = canManage && regions.some((region) => region.id === selectedRegionId && region.status === "draft");
+  const published = regions.some((region) => region.id === selectedRegionId && region.status === "published");
+  const selectedEditable = selected?.asset.kind !== "power_pole" &&
+    editableRegions.some((region) => region.id === selectedRegionId);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef<HTMLElement | null>(null);
+  const closeProperties = () => {
+    returnFocus.current = opener.current ?? catalogHeading.current;
+    onOpenAsset("");
+  };
+  useEffect(() => {
+    if (selectedId || panelMode || !returnFocus.current) return;
+    const target = returnFocus.current;
+    returnFocus.current = null;
+    (target.isConnected ? target : catalogHeading.current)?.focus();
+  }, [selectedId, panelMode]);
 
   useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
-    setError(null);
     void Promise.allSettled(
-      regions.map(async (region) => ({
-        region,
-        assets: await fetchDigitalTwinAssets(apiUrl, region.id, {
-          signal: controller.signal,
-        }),
-      }))
+      regions.map((region) =>
+        fetchDigitalTwinAssets(apiUrl, region.id, { signal: controller.signal })
+      )
     ).then((results) => {
       if (controller.signal.aborted) return;
-      const loaded = results.flatMap((result) =>
-        result.status === "fulfilled"
-          ? result.value.assets.map((asset) => ({
-              asset,
-              regionName: result.value.region.name,
-            }))
-          : []
-      );
-      const failures = results.filter((result) => result.status === "rejected");
-      setAssets(loaded);
-      setError(
-        failures.length
-          ? new Error(
-              `${failures.length} of ${regions.length} region catalogs could not be loaded.`
-            )
-          : null
-      );
+      setAssets((current) => mergeCatalog(current, regions, results));
+      setFailedRegions(regions.flatMap((region, index) =>
+        results[index]?.status === "rejected" ? [region.name] : []
+      ));
       setLoading(false);
     });
     return () => controller.abort();
   }, [apiUrl, regions, requestKey]);
 
   useEffect(() => {
-    if (!selectedId || !selectedRegionId) return;
+    if (!selectedId || !selectedRegionId || panelMode) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    setPanelMode("view");
-    const refresh = () => {
-    void fetchDigitalTwinAsset(apiUrl, selectedRegionId, selectedId, {
-      signal: controller.signal,
-    }).then(
-      (asset) => {
-        if (controller.signal.aborted) return;
-        setError(null);
-        setAssets((current) => {
-          const existing = current.some(
-            (item) => item.asset.assetId === asset.assetId
-          );
-          if (existing) {
-            return current.map((item) =>
-              item.asset.assetId === asset.assetId ? { ...item, asset } : item
-            );
-          }
-          return [
-            {
-              asset,
-              regionName:
-                regions.find((region) => region.id === asset.regionId)?.name ??
-                asset.regionId,
-            },
-            ...current,
-          ];
+    const refresh = async () => {
+      try {
+        const asset = await fetchDigitalTwinAsset(apiUrl, selectedRegionId, selectedId, {
+          signal: controller.signal,
         });
-      },
-      (cause) => {
-        if (!controller.signal.aborted)
-          setError(
-            cause instanceof Error
-              ? cause
-              : new Error("Asset details could not be loaded.")
-          );
+        if (controller.signal.aborted) return;
+        setFailedDetail(null);
+        setAssets((current) => current.map((item) =>
+          item.asset.assetId === asset.assetId && item.asset.regionId === asset.regionId ? { ...item, asset } : item
+        ));
+      } catch {
+        if (!controller.signal.aborted) setFailedDetail({ regionId: selectedRegionId, assetId: selectedId });
       }
-    ).finally(() => {
       if (!controller.signal.aborted) timer = setTimeout(refresh, 10_000);
-    });
     };
-    refresh();
-    return () => { controller.abort(); clearTimeout(timer); };
-  }, [apiUrl, regions, selectedId, selectedRegionId]);
+    void refresh();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [apiUrl, selectedId, selectedRegionId, detailRequest, panelMode]);
 
   const visible = useMemo(() => {
     const normalized = query.trim().toLowerCase();
@@ -1194,13 +1236,7 @@ export function AssetsView({
       ({ asset, regionName }) =>
         (regionFilter === "all" || asset.regionId === regionFilter) &&
         (typeFilter === "all" || asset.kind === typeFilter) &&
-        (!normalized ||
-          [
-            assetName(asset),
-            asset.assetId,
-            regionName,
-            kindLabel(asset.kind),
-          ].some((value) => value.toLowerCase().includes(normalized)))
+        matchesAssetQuery(asset, regionName, normalized)
     );
     return [...filtered].sort((left, right) => {
       const a =
@@ -1221,6 +1257,8 @@ export function AssetsView({
       );
     });
   }, [assets, query, regionFilter, sortDirection, sortKey, typeFilter]);
+  const sortOrder = (key: SortKey) =>
+    key !== sortKey ? undefined : sortDirection === "asc" ? "ascending" : "descending";
   const sort = (key: SortKey) => {
     if (sortKey === key)
       setSortDirection((value) => (value === "asc" ? "desc" : "asc"));
@@ -1231,7 +1269,7 @@ export function AssetsView({
   };
   const overlay = `${surfaceThemeClassName(theme)} surface-glass-overlay`;
   const save = (savedAssets: DigitalTwinAsset[]) => {
-    const savedIds = new Set(savedAssets.map((asset) => asset.assetId));
+    const savedIds = new Set(savedAssets.map(assetKey));
     const catalogItems = savedAssets.map((asset) => ({
       asset,
       regionName:
@@ -1240,27 +1278,29 @@ export function AssetsView({
     }));
     setAssets((current) => [
       ...catalogItems,
-      ...current.filter((item) => !savedIds.has(item.asset.assetId)),
+      ...current.filter((item) => !savedIds.has(assetKey(item.asset))),
     ]);
     if (panelMode === "edit" && savedAssets[0]) {
-      onOpenAsset(savedAssets[0].assetId);
-      setPanelMode("view");
+      onOpenAsset(savedAssets[0].assetId, savedAssets[0].regionId);
     } else {
       onOpenAsset("");
-      setPanelMode(null);
     }
+    setPanelMode(null);
   };
 
   return (
     <TooltipProvider delayDuration={300}>
-      <div className="flex h-full min-h-0 bg-background">
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+      <div className="relative flex h-full min-h-0 bg-background">
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col max-lg:has-[+aside]:invisible">
           <header className="flex flex-wrap items-center justify-between gap-4 px-5 pb-2 pt-5 lg:px-7">
             <div>
-              <h1 className="text-2xl font-semibold tracking-tight">Assets</h1>
+              <h1 ref={catalogHeading} tabIndex={-1} className="text-2xl font-semibold tracking-tight">Assets</h1>
               <p className="mt-1 text-sm text-muted-foreground">
-                Manage the canonical network catalog through the Digital Twin
-                API. Published geometry is read-only.
+                {editableRegions.length
+                  ? "You can edit assets in draft regions. Published regions are read-only."
+                  : canManage
+                  ? "Create a draft region to add assets. Published regions are read-only."
+                  : "Browse power lines, poles and trees. You have read-only access."}
               </p>
             </div>
             <div className="flex gap-2">
@@ -1269,13 +1309,15 @@ export function AssetsView({
                 onClick={() => setRequestKey((value) => value + 1)}
                 variant="outline"
               >
-                <RefreshCw className={loading ? "animate-spin" : undefined} />
+                <RefreshCw className={loading ? "motion-safe:animate-spin" : undefined} />
                 Refresh
               </Button>
               <Button
+                ref={addButton}
                 disabled={editableRegions.length === 0}
                 onClick={() => {
                   onOpenAsset("");
+                  returnFocus.current = addButton.current;
                   setPanelMode("add");
                 }}
               >
@@ -1286,13 +1328,14 @@ export function AssetsView({
           </header>
           <div className="flex flex-wrap gap-2 px-5 pb-5 pt-2 lg:px-7">
             <FilterSearch
-              className="min-w-64 flex-1"
+              aria-label="Search assets"
+              className="min-w-52 flex-1"
               onValueChange={setQuery}
               placeholder="Search assets…"
               value={query}
             />
             <SelectMenu onValueChange={setRegionFilter} value={regionFilter}>
-              <SelectMenuTrigger className="w-44">
+              <SelectMenuTrigger aria-label="Filter by region" className="w-44">
                 <MapPin />
                 <SelectMenuValue />
               </SelectMenuTrigger>
@@ -1311,26 +1354,27 @@ export function AssetsView({
               }
               value={typeFilter}
             >
-              <SelectMenuTrigger className="w-40">
+              <SelectMenuTrigger aria-label="Filter by asset type" className="w-40">
                 <SelectMenuValue />
               </SelectMenuTrigger>
               <SelectMenuContent className={overlay} position="popper">
                 <SelectMenuItem value="all">All types</SelectMenuItem>
                 <SelectMenuItem value="power_line">Power lines</SelectMenuItem>
+                <SelectMenuItem value="power_pole">Power poles</SelectMenuItem>
                 <SelectMenuItem value="tree">Trees</SelectMenuItem>
               </SelectMenuContent>
             </SelectMenu>
           </div>
-          {error ? (
-            <Card className="mx-5 mb-4 bg-destructive/5 lg:mx-7">
+          {failedRegions.length > 0 ? (
+            <Card role="alert" className="mx-5 mb-4 bg-destructive/5 lg:mx-7">
               <CardContent className="flex flex-wrap items-center gap-3 px-5">
                 <TriangleAlert aria-hidden="true" className="size-5 text-destructive" />
                 <div className="min-w-0 flex-1">
-                  <p className="font-medium text-foreground">Assets could not be loaded</p>
-                  <p className="text-sm text-muted-foreground">{error.message}</p>
+                  <p className="font-medium text-foreground">Couldn’t load assets for {failedRegions.join(", ")}</p>
+                  {assets.length > 0 && <p className="text-sm text-muted-foreground">Some assets may be missing or out of date.</p>}
                 </div>
-                <Button onClick={() => setRequestKey((value) => value + 1)} variant="outline">
-                  Try again
+                <Button disabled={loading} onClick={() => setRequestKey((value) => value + 1)} variant="outline">
+                  Retry
                 </Button>
               </CardContent>
             </Card>
@@ -1340,15 +1384,15 @@ export function AssetsView({
               <Card className="gap-0 overflow-hidden py-0">
                 <CardHeader className="px-5 py-4">
                   <CardTitle className="text-base">Asset catalog</CardTitle>
-                  <CardDescription>
-                    {visible.length} of {assets.length} assets
+                  <CardDescription role="status" className="tabular-nums">
+                    {loading ? "Loading assets…" : `${visible.length} of ${assets.length} assets`}
                   </CardDescription>
                 </CardHeader>
                 <CardContent className="p-0">
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead className="px-4">
+                      <TableHead aria-sort={sortOrder("name")} className="px-4">
                         <SortableTableHeader
                           active={sortKey === "name"}
                           direction={sortDirection}
@@ -1357,7 +1401,7 @@ export function AssetsView({
                           Asset
                         </SortableTableHeader>
                       </TableHead>
-                      <TableHead>
+                      <TableHead aria-sort={sortOrder("region")}>
                         <SortableTableHeader
                           active={sortKey === "region"}
                           direction={sortDirection}
@@ -1366,7 +1410,7 @@ export function AssetsView({
                           Region
                         </SortableTableHeader>
                       </TableHead>
-                      <TableHead>
+                      <TableHead aria-sort={sortOrder("type")}>
                         <SortableTableHeader
                           active={sortKey === "type"}
                           direction={sortDirection}
@@ -1395,31 +1439,39 @@ export function AssetsView({
                           </TableRow>
                         ))
                       : visible.map(({ asset, regionName }) => {
-                          const Icon =
-                            asset.kind === "power_line" ? Cable : TreePine;
+                          const Icon = assetIcons[asset.kind];
+                          const name = assetName(asset);
+                          const active = asset === selected?.asset;
                           return (
                             <TableRow
-                              className="cursor-pointer"
-                              key={asset.assetId}
-                              onClick={() => {
-                                setPanelMode("view");
-                                onOpenAsset(asset.assetId);
-                              }}
+                              className="relative"
+                              key={assetKey(asset)}
+                              aria-selected={active}
+                              data-state={active ? "selected" : undefined}
                             >
-                              <TableCell className="px-4 py-3">
-                                <div className="flex items-center gap-3">
+                              <TableCell className="px-4 py-2">
+                                <Button
+                                  ref={active ? opener : undefined}
+                                  variant="ghost"
+                                  className="h-auto min-h-11 w-full justify-start gap-3 p-0 text-left hover:bg-transparent after:absolute after:inset-0 after:cursor-pointer"
+                                  aria-expanded={active}
+                                  onClick={() => {
+                                    setPanelMode(null);
+                                    onOpenAsset(asset.assetId, asset.regionId);
+                                  }}
+                                >
                                   <span className="grid size-9 place-items-center rounded-md bg-secondary">
                                     <Icon className="size-4" />
                                   </span>
-                                  <span className="min-w-0">
-                                    <span className="block truncate text-sm font-medium">
-                                      {assetName(asset)}
+                                  <span className="min-w-0 max-w-72">
+                                    <span className="block truncate text-sm font-medium" title={name}>
+                                      {name}
                                     </span>
-                                    <span className="block truncate font-mono text-[11px] text-muted-foreground">
+                                    {name !== asset.assetId && <span className="block truncate font-mono text-[11px] text-muted-foreground">
                                       {asset.assetId}
-                                    </span>
+                                    </span>}
                                   </span>
-                                </div>
+                                </Button>
                               </TableCell>
                               <TableCell className="text-sm text-muted-foreground">
                                 {regionName}
@@ -1437,39 +1489,49 @@ export function AssetsView({
                         })}
                   </TableBody>
                 </Table>
-                {!loading && !visible.length ? (
-                  <div className="grid min-h-64 place-items-center p-6 text-center">
-                    <div>
-                      <SearchX className="mx-auto size-7 text-muted-foreground" />
-                      <p className="mt-3 font-medium text-foreground">
-                        No matching assets
-                      </p>
-                      <p className="mt-1 text-sm text-muted-foreground">
-                        Adjust the filters or refresh the Digital Twin API.
-                      </p>
-                    </div>
-                  </div>
+                {!loading && !visible.length && (!failedRegions.length || assets.length > 0) ? (
+                  <Empty className="min-h-64">
+                    <EmptyHeader>
+                      <EmptyMedia variant="icon"><SearchX aria-hidden="true" /></EmptyMedia>
+                      <EmptyTitle>{assets.length ? "No matching assets" : "No assets yet"}</EmptyTitle>
+                      <EmptyDescription>
+                        {assets.length ? "Try another search or change the filters." : "No assets are available in these regions."}
+                      </EmptyDescription>
+                    </EmptyHeader>
+                    {assets.length > 0 && (
+                      <Button variant="outline" className="min-h-11" onClick={() => {
+                        setQuery("");
+                        setRegionFilter("all");
+                        setTypeFilter("all");
+                        catalogHeading.current?.focus();
+                      }}>Reset filters</Button>
+                    )}
+                  </Empty>
                 ) : null}
                 </CardContent>
               </Card>
             </div>
           </ScrollArea>
         </main>
-        {panelMode === "view" && selected ? (
+        {!panelMode && selected ? (
           <AssetProperties
             apiUrl={apiUrl}
             asset={selected.asset}
-            onClose={() => {
-              setPanelMode(null);
-              onOpenAsset("");
-            }}
+            key={assetKey(selected.asset)}
+            published={published}
+            onShowOnMap={onShowOnMap}
+            onClose={closeProperties}
+            onRetry={failedDetail?.assetId === selectedId && failedDetail.regionId === selectedRegionId ? () => {
+              setFailedDetail(null);
+              setDetailRequest((value) => value + 1);
+            } : null}
             onDeleted={() => {
               setAssets((current) =>
                 current.filter(
-                  (item) => item.asset.assetId !== selected.asset.assetId
+                  (item) => assetKey(item.asset) !== assetKey(selected.asset)
                 )
               );
-              setPanelMode(null);
+              returnFocus.current = catalogHeading.current;
               onOpenAsset("");
             }}
             onEdit={() => setPanelMode("edit")}
@@ -1483,7 +1545,7 @@ export function AssetsView({
             asset={panelMode === "edit" ? selected?.asset ?? null : null}
             key={panelMode === "edit" ? selected?.asset.assetId : "new"}
             mode={panelMode}
-            onCancel={() => setPanelMode(panelMode === "edit" ? "view" : null)}
+            onCancel={() => setPanelMode(null)}
             onSaved={save}
             regions={panelMode === "add" ? editableRegions : regions}
             theme={theme}

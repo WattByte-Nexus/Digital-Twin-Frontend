@@ -126,6 +126,10 @@ export type DigitalTwinPowerLinePhysics =
   | DigitalTwinPowerLinePhysicsFailure
   | DigitalTwinPowerLinePhysicsResult;
 
+export function usesOlderWeather(physics: DigitalTwinPowerLinePhysics, weatherVersion: string | null) {
+  return weatherVersion !== null && Date.parse(physics.weatherVersion) < Date.parse(weatherVersion);
+}
+
 export type DigitalTwinAsset = DigitalTwinTreeAsset | DigitalTwinPowerLineAsset | DigitalTwinPowerPoleAsset;
 
 export type DigitalTwinAssetPatch =
@@ -558,14 +562,15 @@ export async function fetchDigitalTwinAssets(
   regionId: string,
   { fetchImpl = fetch, signal }: RequestOptions = {}
 ): Promise<DigitalTwinAsset[]> {
-  const response = await request(
-    apiUrl,
-    `/api/v1/regions/${encodeURIComponent(
-      requiredString(regionId, "Region ID")
-    )}/assets`,
-    { signal, cache: "no-cache" },
-    fetchImpl
-  );
+  return readAssetCatalog(await requestAssetCatalog(apiUrl, regionId, { fetchImpl, signal }));
+}
+
+function requestAssetCatalog(apiUrl: string, regionId: string, { fetchImpl = fetch, signal }: RequestOptions) {
+  const id = encodeURIComponent(requiredString(regionId, "Region ID"));
+  return request(apiUrl, `/api/v1/regions/${id}/assets`, { signal, cache: "no-cache" }, fetchImpl);
+}
+
+async function readAssetCatalog(response: Response): Promise<DigitalTwinAsset[]> {
   const value: unknown = await response.json();
   if (!Array.isArray(value)) throw new Error("Asset catalog must be an array.");
   return value.map(parseAsset);
@@ -575,7 +580,7 @@ export async function fetchDigitalTwinAssets(
  * Keep a live regional catalog current with serialized, cancellable requests.
  * @param apiUrl Engine API base URL.
  * @param regionId Region owning the geometry and latest completed physics.
- * @param onAssets Receives each successful snapshot, including empty catalogs.
+ * @param onAssets Receives changed snapshots, including empty catalogs, and recovery after a failure.
  * @param onError Receives failures; polling continues so recovery needs no reload.
  * @returns Cleanup that aborts an active request and prevents late callbacks.
  */
@@ -587,11 +592,23 @@ export function observeDigitalTwinAssets(
 ): () => void {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let lastTag: string | null = null;
   const refresh = async () => {
     try {
-      const assets = await fetchDigitalTwinAssets(apiUrl, regionId, { signal: controller.signal });
-      if (!controller.signal.aborted) onAssets(assets);
+      // The HTTP cache revalidates with the Engine. An unchanged catalog can
+      // arrive as a cached 200, so skip deserialization and scene updates too.
+      const response = await requestAssetCatalog(apiUrl, regionId, { signal: controller.signal });
+      const tag = response.headers.get("ETag");
+      if (tag && tag === lastTag) {
+        await response.body?.cancel();
+        return;
+      }
+      const assets = await readAssetCatalog(response);
+      if (controller.signal.aborted) return;
+      onAssets(assets);
+      lastTag = tag;
     } catch (cause) {
+      lastTag = null;
       if (!controller.signal.aborted) onError(cause instanceof Error ? cause : new Error("Regional asset request failed."));
     } finally {
       if (!controller.signal.aborted) timer = setTimeout(refresh, 10_000);

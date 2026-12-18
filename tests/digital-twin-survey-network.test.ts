@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFile } from "node:fs/promises";
 import { fetchDigitalTwinAssets } from "../apps/geolibre-desktop/src/lib/digital-twin-assets";
-import { buildDigitalTwinPowerLineNetwork } from "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-power-line-rendering";
+import { buildDigitalTwinPowerLineNetwork } from "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-network";
 import { createDigitalTwinPolePropertiesAsset } from "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-pole-properties";
 import type { DigitalTwinPowerPoleAsset, DigitalTwinPowerLineAsset } from "../apps/geolibre-desktop/src/lib/digital-twin-assets";
 import { readSurveyNetwork } from "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-survey-network";

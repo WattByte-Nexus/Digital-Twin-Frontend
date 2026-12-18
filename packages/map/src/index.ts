@@ -7,50 +7,6 @@ export {
   SecondaryMapCanvas,
   type SecondaryMapCanvasProps,
 } from "./SecondaryMapCanvas";
-export {
-  SatelliteTerrainMap,
-  type SatelliteTerrainInitialView,
-  type SatelliteTerrainMapProps,
-} from "./SatelliteTerrainMap";
-export {
-  composeDigitalTwinSurfaceLayers,
-  DIGITAL_TWIN_SHARED_SURFACE,
-  type ComposedDigitalTwinSurfaceLayers,
-  type DigitalTwinSharedSurface,
-  type DigitalTwinSurfaceLayerGroup,
-} from "./digital-twin-surface-layers";
-export {
-  applyDigitalTwinSurfaceElevationState,
-  digitalTwinSurfaceCoordinateKey,
-  sampleDigitalTwinSurfaceElevations,
-  type DigitalTwinSurfaceCoordinate,
-  type DigitalTwinSurfaceElevationMap,
-  type DigitalTwinSurfaceElevationQuery,
-  type DigitalTwinSurfaceElevationState,
-} from "./digital-twin-surface-state";
-export {
-  DEFAULT_SATELLITE_REFERENCE_VISIBILITY,
-  SATELLITE_REFERENCE_LAYER_PREFIX,
-  SATELLITE_REFERENCE_SOURCE_ID,
-  setSatelliteReferenceVisibility,
-  type SatelliteReferenceCategory,
-  type SatelliteReferenceLayer,
-  type SatelliteReferenceOverlay,
-  type SatelliteReferenceVisibility,
-} from "./satellite-reference-overlay";
-export {
-  buildSatelliteTerrainStyle,
-  SATELLITE_LAYER_ID,
-  SATELLITE_SOURCE_ID,
-  setSatelliteVisibility,
-  setTerrainGroundVisibility,
-  TERRAIN_BACKGROUND_LAYER_ID,
-  TERRAIN_GROUND_LAYER_ID,
-  TERRAIN_SOURCE_ID,
-  type SatelliteRasterSource,
-  type SatelliteTerrainStyleOptions,
-  type TerrainRasterSource,
-} from "./satellite-terrain-style";
 export { resolveThemeBasemapStyle, type MapThemeMode } from "./theme-basemap";
 export { CesiumCanvas, type CesiumCanvasProps } from "./CesiumCanvas";
 export { isCesiumSupportedLayerType } from "./cesium-layer-sync";

@@ -15,11 +15,11 @@ export const SETTINGS_PAGE_COPY: Record<
   },
   "workspace-map": {
     eyebrow: "Workspace",
-    title: "Map & display",
+    title: "Scene & camera",
     description:
-      "Choose your map perspective, surface, labels and geographic detail. Changes apply to this workspace.",
+      "Choose a 3D or overhead camera view. Changes apply to this workspace.",
     keywords:
-      "view terrain 3d plan satellite imagery elevation point clouds city place roads routes points interest water names buildings trees parks boundaries defaults",
+      "view camera scene 3d plan overhead perspective defaults",
   },
   "workspace-simulation": {
     eyebrow: "Workspace",

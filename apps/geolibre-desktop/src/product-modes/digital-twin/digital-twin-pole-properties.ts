@@ -6,7 +6,7 @@ import type { DigitalTwinPowerLineAsset } from "../../lib/digital-twin-assets";
 import type {
   DigitalTwinPowerLineNetwork,
   DigitalTwinPowerPole,
-} from "./digital-twin-power-line-rendering";
+} from "./digital-twin-network";
 
 function popupPhysics(
   line: DigitalTwinPowerLineAsset

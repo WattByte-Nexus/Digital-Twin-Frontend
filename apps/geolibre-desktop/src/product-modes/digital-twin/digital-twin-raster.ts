@@ -1,5 +1,7 @@
-import { COGLayer } from "@developmentseed/deck.gl-geotiff";
-import { CreateTexture } from "@developmentseed/deck.gl-raster/gpu-modules";
+import { tileToBBOX } from "@mapbox/tilebelt";
+import type { GeoTIFF } from "geotiff";
+import type { ImageryTile } from "./scene/imagery/types";
+
 import type { DigitalTwinEarthEngineLayer } from "../../lib/digital-twin-earth-engine";
 
 /** Convert scalar samples using the Engine's declared display range and nodata. */
@@ -20,7 +22,11 @@ export function colorizeDigitalTwinRaster(
     const value = values[index];
     if (!Number.isFinite(value) || value === nodata || mask?.[index] === 0) continue;
     const color = palette[Math.round(Math.max(0, Math.min(1, (value - min) / (max - min))) * 255)];
-    rgba.set([color.r, color.g, color.b, 255], index * 4);
+    const offset = index * 4;
+    rgba[offset] = color.r;
+    rgba[offset + 1] = color.g;
+    rgba[offset + 2] = color.b;
+    rgba[offset + 3] = 255;
   }
   return rgba;
 }
@@ -37,35 +43,61 @@ async function rasterPalette(style: DigitalTwinEarthEngineLayer["style"]) {
   });
 }
 
-/** Join COG imagery to the native workspace's single Deck world surface. */
-export function createDigitalTwinRasterLayer(descriptor: DigitalTwinEarthEngineLayer, onError: (error: Error) => void) {
-  let palette: ReturnType<typeof rasterPalette> | undefined;
-  return new COGLayer({
-    id: `digital-twin-raster-${descriptor.id}`,
-    geotiff: descriptor.url,
-    opacity: descriptor.style.opacity ?? 1,
-    pickable: false,
-    onError: (error) => { onError(error); return true; },
-    onTileError: (error) => onError(error instanceof Error ? error : new Error(String(error))),
-    getTileData: async (image, { x, y, pool, signal, device }) => {
-      const tile = await image.fetchTile(x, y, { boundless: false, pool, signal });
-      if (tile.array.layout === "band-separate") throw new Error("Expected interleaved raster samples.");
-      const { data, width, height, mask, nodata } = tile.array;
-      if (data.length !== width * height) {
-        throw new Error("Expected the Engine's single-band raster artifact.");
+const SIZE = 256;
+
+/** The Engine publishes north-up WGS84 COGs. Sample XYZ pixel centers in that
+ * grid, reading only the intersecting window at the closest usable overview. */
+export async function openRaster(tiff: GeoTIFF) {
+  const base = await tiff.getImage();
+  if (base.getGeoKeys()?.GeographicTypeGeoKey !== 4326 || base.getGeoKeys()?.ProjectedCSTypeGeoKey
+    || base.getSamplesPerPixel() !== 1 || base.getResolution()[1] >= 0) {
+    throw new Error("Expected a north-up WGS84 single-band raster.");
+  }
+  const [west, south, east, north] = base.getBoundingBox();
+  const levels = await Promise.all(Array.from({ length: await tiff.getImageCount() }, (_, i) => tiff.getImage(i)));
+  const masks = levels.filter(level => (level.fileDirectory.getValue("NewSubfileType") ?? 0) & 4);
+  const images = levels.filter(level => !masks.includes(level)).sort((a, b) => a.getWidth() - b.getWidth());
+  return async ({ x, y, z }: ImageryTile, signal: AbortSignal) => {
+    const [left, bottom, right, top] = tileToBBOX([x, y, z]);
+    if (right <= west || left >= east || bottom >= north || top <= south) return null;
+    const image = images.find(level => (east - west) / level.getWidth() <= (right - left) / SIZE
+      && (north - south) / level.getHeight() <= (top - bottom) / SIZE) ?? base;
+    const mask = masks.find(level => level.getWidth() === image.getWidth() && level.getHeight() === image.getHeight());
+    const col = (lon: number) => Math.floor((lon - west) / (east - west) * image.getWidth());
+    const row = (lat: number) => Math.floor((north - lat) / (north - south) * image.getHeight());
+    const window = [Math.max(0, col(left)), Math.max(0, row(top)),
+      Math.min(image.getWidth(), col(right) + 1), Math.min(image.getHeight(), row(bottom) + 1)];
+    if ((window[2] - window[0]) * (window[3] - window[1]) > 4096 ** 2) throw new Error("Raster overview missing.");
+    const options = { window, signal, interleave: true as const };
+    const [data, coverage] = await Promise.all([image.readRasters(options), mask?.readRasters(options)]);
+    const values = new Float64Array(SIZE * SIZE).fill(NaN);
+    const columns = Array.from({ length: SIZE }, (_, i) => col(left + (i + 0.5) / SIZE * (right - left)) - window[0]);
+    for (let j = 0; j < SIZE; j++) {
+      const v = (y + (j + 0.5) / SIZE) / 2 ** z;
+      const sourceY = row(Math.atan(Math.sinh(Math.PI * (1 - 2 * v))) * 180 / Math.PI) - window[1];
+      if (sourceY < 0 || sourceY >= data.height) continue;
+      for (let i = 0; i < SIZE; i++) {
+        const sourceX = columns[i];
+        if (sourceX < 0 || sourceX >= data.width) continue;
+        const index = sourceY * data.width + sourceX;
+        if (!coverage || coverage[index]) values[j * SIZE + i] = data[index];
       }
-      const colors = await (palette ??= rasterPalette(descriptor.style));
-      const rgba = colorizeDigitalTwinRaster(data, descriptor.style, nodata, mask, colors);
-      const texture = device.createTexture({
-        data: rgba, format: "rgba8unorm", width, height,
-        sampler: { minFilter: "linear", magFilter: "linear" },
-      });
-      return { texture, width, height, byteLength: rgba.byteLength };
+    }
+    return { values, nodata: base.getGDALNoData() };
+  };
+}
+
+export async function loadRaster(layer: DigitalTwinEarthEngineLayer, signal: AbortSignal) {
+  const { fromUrl } = await import("geotiff");
+  const [read, palette] = await Promise.all([
+    fromUrl(layer.url, {}, signal).then(openRaster),
+    rasterPalette(layer.style),
+  ]);
+  return {
+    gradient: `linear-gradient(to right, ${palette.map(({ r, g, b }) => `rgb(${r} ${g} ${b})`).join(",")})`,
+    async read(tile: ImageryTile, cancellation: AbortSignal) {
+      const data = await read(tile, cancellation);
+      return data && colorizeDigitalTwinRaster(data.values, layer.style, data.nodata, null, palette);
     },
-    renderTile: (tile) => ({ renderPipeline: [{ module: CreateTexture, props: { textureName: tile.texture } }] }),
-    onTileUnload: (tile) => {
-      const content = tile.content;
-      if (content && typeof content === "object" && "texture" in content && content.texture && typeof content.texture === "object" && "destroy" in content.texture && typeof content.texture.destroy === "function") content.texture.destroy();
-    },
-  });
+  };
 }

@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { tsImport } from "tsx/esm/api";
 import {
   checkDigitalTwinEngineHealth,
   digitalTwinWeatherFreshness,
@@ -8,6 +11,24 @@ import {
 } from "../apps/geolibre-desktop/src/lib/digital-twin-status";
 
 describe("Digital Twin monitoring status", () => {
+  it("updates observation age without repeating timestamps in live announcements", async () => {
+    const { DigitalTwinMonitoringStatus } = await tsImport(
+      "../packages/ui/src/components/digital-twin-monitoring-status.tsx",
+      { parentURL: import.meta.url, tsconfig: "tsconfig.base.json" },
+    );
+    const render = (minutesAgo: number) => renderToStaticMarkup(createElement(DigitalTwinMonitoringStatus, {
+      label: "Stale weather",
+      detail: "Live conditions may have changed.",
+      tone: "degraded",
+      observedAt: new Date(Date.now() - minutesAgo * 60_000).toISOString(),
+    }));
+    for (const minutes of [12, 27]) {
+      const html = render(minutes);
+      assert.match(html, new RegExp(`Monitoring status: Stale weather. ${minutes} minutes ago`));
+      assert.match(html, /role="status"[^>]*>Stale weather\. Live conditions may have changed\.<\/span>/);
+    }
+  });
+
   const timestamps = {
     version: "2026-09-18T02:40:00Z",
     fresh_until: "2026-09-18T03:40:00Z",

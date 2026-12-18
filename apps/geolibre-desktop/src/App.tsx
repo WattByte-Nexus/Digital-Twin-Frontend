@@ -73,12 +73,11 @@ function AuthorizedWorkspace({ access, navigate, route }: AuthorizedApplicationP
           role: accountRoleLabel(access.roles[0]),
         }}
         organizationName={access.organization?.name ?? "Digital Twin"}
-        showLidar
         showWeather
         themeMode={themeMode}
-        onNavigate={(view, resourceId) =>
+        onNavigate={(view, regionId, resourceId) =>
           navigate(
-            `/regions/${encodeURIComponent(activeRegionId)}/${view}${
+            `/regions/${encodeURIComponent(regionId)}/${view}${
               resourceId ? `/${encodeURIComponent(resourceId)}` : ""
             }`,
           )
@@ -93,9 +92,6 @@ function AuthorizedWorkspace({ access, navigate, route }: AuthorizedApplicationP
                   `/workspace?returnTo=${encodeURIComponent(route.location)}`,
                 )
             : undefined
-        }
-        onSelectRegion={(regionId) =>
-          navigate(`/regions/${encodeURIComponent(regionId)}/${route.view}`)
         }
         onToggleTheme={toggleThemeMode}
       />

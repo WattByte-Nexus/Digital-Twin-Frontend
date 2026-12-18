@@ -1,0 +1,40 @@
+[
+  {
+    "kind": "power_pole", "asset_id": "survey-pole-west", "region_id": "golden-co",
+    "base": { "lon": -105.2504, "lat": 39.75, "elevation_m": 1700 },
+    "top": { "lon": -105.2504, "lat": 39.75, "elevation_m": 1712 },
+    "radius_m": 0.3, "source_ref": "browser-test-survey",
+    "scene_scale": { "linear_unit": "meter", "meters_per_unit": 1 }
+  },
+  {
+    "kind": "power_pole", "asset_id": "survey-pole-east", "region_id": "golden-co",
+    "base": { "lon": -105.2496, "lat": 39.75, "elevation_m": 1700 },
+    "top": { "lon": -105.24958, "lat": 39.75, "elevation_m": 1714 },
+    "radius_m": 0.25, "source_ref": "browser-test-survey",
+    "scene_scale": { "linear_unit": "meter", "meters_per_unit": 1 }
+  },
+  {
+    "kind": "power_line", "asset_id": "survey-span", "region_id": "golden-co", "name": "Measured span",
+    "coordinates": [
+      { "lon": -105.2504, "lat": 39.75, "elevation_m": 1712 },
+      { "lon": -105.24958, "lat": 39.75, "elevation_m": 1714 }
+    ],
+    "support_ids": ["survey-pole-west", "survey-pole-east"],
+    "conductor_offsets_m": [{ "lateral": 0, "vertical": 0 }],
+    "scene_scale": { "linear_unit": "meter", "meters_per_unit": 1 }
+  },
+  {
+    "kind": "power_line", "asset_id": "survey-fragment", "region_id": "golden-co", "name": "Measured wire fragment",
+    "coordinates": [
+      { "lon": -105.2504, "lat": 39.75, "elevation_m": 1711 },
+      { "lon": -105.24958, "lat": 39.75, "elevation_m": 1713 }
+    ],
+    "measured_path": [
+      { "lon": -105.2504, "lat": 39.75, "elevation_m": 1711 },
+      { "lon": -105.25, "lat": 39.75, "elevation_m": 1708 },
+      { "lon": -105.24958, "lat": 39.75, "elevation_m": 1713 }
+    ],
+    "conductor_offsets_m": [{ "lateral": 0, "vertical": 0 }],
+    "scene_scale": { "linear_unit": "meter", "meters_per_unit": 1 }
+  }
+]

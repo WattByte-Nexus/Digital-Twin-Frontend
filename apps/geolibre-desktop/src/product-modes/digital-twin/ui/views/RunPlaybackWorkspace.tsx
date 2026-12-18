@@ -23,11 +23,12 @@ import {
   Play,
   RefreshCw,
 } from "lucide-react";
-import type { Map as MapLibreMap } from "maplibre-gl";
+import type { TwinSceneController } from "../../scene/types";
 import {
   type ReactNode,
   type RefObject,
   useEffect,
+  useEffectEvent,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -48,13 +49,17 @@ import {
   loadRunTab,
   type RunTabData,
 } from "../digital-twin-run-api";
-import { focusMapOnIgnitions } from "../run-map-focus";
-import { removeRunPlaybackFrame, renderRunPlaybackFrame } from "../run-playback-map";
+import { RunComparison } from "./RunComparison";
+import { SimulationOverlay } from "../SimulationOverlay";
+import { focusSceneOnIgnitions } from "../run-scene-focus";
 
 interface RunPlaybackWorkspaceProps {
   apiUrl: string;
-  mapControllerRef: RefObject<{ getMap: () => MapLibreMap | null } | null>;
-  mapSlot: ReactNode;
+  sceneControllerRef: RefObject<TwinSceneController | null>;
+  sceneSlot: ReactNode;
+  sceneReady: boolean;
+  theme: import("@geolibre/ui").SurfaceTheme;
+  runs: CatalogRunRecord[];
   run: CatalogRunRecord;
 }
 
@@ -156,35 +161,36 @@ function PlaybackCharts({
 
 export function RunPlaybackWorkspace({
   apiUrl,
-  mapControllerRef,
-  mapSlot,
+  sceneControllerRef,
+  sceneSlot,
+  sceneReady,
+  theme, runs,
   run,
 }: RunPlaybackWorkspaceProps) {
   const [behavior, setBehavior] = useState<BehaviorState>({ status: "loading" });
-  const [mapExpanded, setMapExpanded] = useState(false);
+  const [sceneExpanded, setSceneExpanded] = useState(false);
   const [playing, setPlaying] = useState(false);
   const [reloadToken, setReloadToken] = useState(0);
   const [sampleIndex, setSampleIndex] = useState(0);
-  const mapCardRef = useRef<HTMLDivElement | null>(null);
-  const pendingMapBoundsRef = useRef<DOMRect | null>(null);
-  const playbackMapRef = useRef<MapLibreMap | null>(null);
+  const sceneCardRef = useRef<HTMLDivElement | null>(null);
+  const pendingSceneBoundsRef = useRef<DOMRect | null>(null);
 
   useLayoutEffect(() => {
-    const previousBounds = pendingMapBoundsRef.current;
-    pendingMapBoundsRef.current = null;
-    const mapCard = mapCardRef.current;
+    const previousBounds = pendingSceneBoundsRef.current;
+    pendingSceneBoundsRef.current = null;
+    const sceneCard = sceneCardRef.current;
     if (
       !previousBounds
-      || !mapCard
+      || !sceneCard
       || window.matchMedia("(prefers-reduced-motion: reduce)").matches
     ) {
       return;
     }
 
-    const nextBounds = mapCard.getBoundingClientRect();
+    const nextBounds = sceneCard.getBoundingClientRect();
     if (nextBounds.width === 0 || nextBounds.height === 0) return;
 
-    const animation = mapCard.animate(
+    const animation = sceneCard.animate(
       [
         {
           transform: `translate(${previousBounds.left - nextBounds.left}px, ${previousBounds.top - nextBounds.top}px) scale(${previousBounds.width / nextBounds.width}, ${previousBounds.height / nextBounds.height})`,
@@ -193,13 +199,13 @@ export function RunPlaybackWorkspace({
         { transform: "none", transformOrigin: "top left" },
       ],
       {
-        duration: mapExpanded ? 260 : 210,
+        duration: sceneExpanded ? 260 : 210,
         easing: "cubic-bezier(0.16, 1, 0.3, 1)",
       },
     );
 
     return () => animation.cancel();
-  }, [mapExpanded]);
+  }, [sceneExpanded]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -225,47 +231,6 @@ export function RunPlaybackWorkspace({
   const selectedSample = behavior.status === "ready" ? behavior.data.samples[sampleIndex] : undefined;
 
   useEffect(() => {
-    if (!selectedSample) return;
-    let frame = 0;
-    let attachedMap: MapLibreMap | null = null;
-    let stopped = false;
-
-    const render = () => {
-      if (stopped) return;
-      const map = mapControllerRef.current?.getMap() ?? null;
-      if (!map || !map.isStyleLoaded()) {
-        frame = window.requestAnimationFrame(render);
-        return;
-      }
-      if (attachedMap !== map) {
-        attachedMap?.off("style.load", render);
-        attachedMap = map;
-        map.on("style.load", render);
-      }
-      playbackMapRef.current = map;
-      const styles = window.getComputedStyle(document.documentElement);
-      renderRunPlaybackFrame(map, selectedSample.result, {
-        result: `hsl(${styles.getPropertyValue("--destructive").trim()})`,
-      });
-    };
-
-    render();
-    return () => {
-      stopped = true;
-      window.cancelAnimationFrame(frame);
-      attachedMap?.off("style.load", render);
-    };
-  }, [mapControllerRef, selectedSample]);
-
-  useEffect(
-    () => () => {
-      if (playbackMapRef.current) removeRunPlaybackFrame(playbackMapRef.current);
-      playbackMapRef.current = null;
-    },
-    [run.id],
-  );
-
-  useEffect(() => {
     if (!playing || sampleCount < 2) return;
     const interval = window.setInterval(() => {
       setSampleIndex((current) => {
@@ -279,15 +244,34 @@ export function RunPlaybackWorkspace({
     return () => window.clearInterval(interval);
   }, [playing, sampleCount]);
 
+  // Run snapshots may recreate this array on every tick; only geographic changes
+  // should reset a camera the operator has moved.
+  const ignitionCoordinatesKey = run.ignitionPoints
+    .map(({ latitude, longitude }) => `${latitude},${longitude}`)
+    .join(";");
+  const focusedRun = useRef<string>("");
+  const focusIgnitions = useEffectEvent(() => {
+    const scene = sceneControllerRef.current;
+    if (!scene || behavior.status === "loading") return;
+    if (behavior.status === "ready" && behavior.data.run.run_id !== run.id) return;
+    const key = JSON.stringify([run.id, ignitionCoordinatesKey]);
+    if (focusedRun.current === key) return;
+    const footprint = behavior.status === "ready" ? behavior.data.samples.at(-1)?.result : undefined;
+    if (focusSceneOnIgnitions(scene, run.ignitionPoints, footprint)) focusedRun.current = key;
+  });
   useEffect(() => {
+    if (!sceneReady) return;
     const frame = window.requestAnimationFrame(() => {
-      const map = mapControllerRef.current?.getMap();
-      if (!map) return;
-      map.resize();
-      focusMapOnIgnitions(map, run.ignitionPoints);
+      focusIgnitions();
     });
     return () => window.cancelAnimationFrame(frame);
-  }, [mapControllerRef, mapExpanded, run.ignitionPoints]);
+  }, [sceneReady, run.id, ignitionCoordinatesKey, behavior.status]);
+
+  useEffect(() => {
+    if (!sceneReady) return;
+    const frame = window.requestAnimationFrame(() => sceneControllerRef.current?.resize());
+    return () => window.cancelAnimationFrame(frame);
+  }, [sceneControllerRef, sceneReady, sceneExpanded]);
 
   const charts =
     behavior.status === "ready" ? (
@@ -311,68 +295,73 @@ export function RunPlaybackWorkspace({
   return (
     <section
       aria-label="Run playback and visual analysis"
-      className={`grid gap-4 ${mapExpanded ? "lg:grid-cols-1" : "lg:grid-cols-[minmax(0,1.35fr)_minmax(360px,0.8fr)]"}`}
+      className={`grid gap-4 ${sceneExpanded ? "lg:grid-cols-1" : "lg:grid-cols-[minmax(0,1.35fr)_minmax(360px,0.8fr)]"}`}
     >
-      <div className="grid min-w-0 gap-3">
+      <div className="flex min-w-0 flex-col gap-2">
         <Card
-          className={`relative gap-0 overflow-hidden bg-background py-0 ${mapExpanded ? "min-h-[70vh]" : "min-h-[500px]"}`}
-          ref={mapCardRef}
+          className={`relative gap-0 overflow-hidden bg-muted py-0 ${sceneExpanded ? "h-[75dvh] min-h-96" : "h-[clamp(20rem,calc(100dvh-19rem),36rem)]"}`}
+          ref={sceneCardRef}
         >
-          <div className="absolute inset-0">{mapSlot}</div>
+          <div className="absolute inset-x-0 top-0 bottom-20">{sceneSlot}</div>
+          <SimulationOverlay points={run.ignitionPoints} result={selectedSample?.result} />
           <div className="absolute left-3 top-3 z-10 flex flex-wrap gap-2">
             <Badge variant="secondary"><MapPin aria-hidden="true" /> {run.regionName}</Badge>
-            <Badge variant="secondary"><Flame aria-hidden="true" /> {run.ignitionPoints.length} ignition points</Badge>
+            <Badge variant="secondary"><Flame aria-hidden="true" /> {run.ignitionPoints.length} ignition {run.ignitionPoints.length === 1 ? "point" : "points"}</Badge>
           </div>
           <Button
-            aria-label={mapExpanded ? "Restore map size" : "Expand map"}
+            aria-label={sceneExpanded ? "Restore scene size" : "Expand scene"}
             className="absolute right-3 top-3 z-20 shadow-md"
             onClick={() => {
-              pendingMapBoundsRef.current = mapCardRef.current?.getBoundingClientRect() ?? null;
-              setMapExpanded((expanded) => !expanded);
+              pendingSceneBoundsRef.current = sceneCardRef.current?.getBoundingClientRect() ?? null;
+              setSceneExpanded((expanded) => !expanded);
             }}
             size="icon"
-            title={mapExpanded ? "Restore map size" : "Expand map"}
+            title={sceneExpanded ? "Restore scene size" : "Expand scene"}
             variant="secondary"
           >
-            {mapExpanded ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
+            {sceneExpanded ? <Minimize2 aria-hidden="true" /> : <Maximize2 aria-hidden="true" />}
           </Button>
+          <Card
+            aria-label="Simulation timeline"
+            surface="panel"
+            className="absolute inset-x-3 bottom-3 z-10 flex-row items-center gap-3 px-3 py-2"
+          >
+            <Button
+              aria-label={playing ? "Pause playback" : "Play playback"}
+              disabled={sampleCount < 2}
+              onClick={() => {
+                if (!playing && sampleIndex >= sampleCount - 1) setSampleIndex(0);
+                setPlaying((current) => !current);
+              }}
+              className="size-11"
+              size="icon"
+              variant="secondary"
+            >
+              {playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
+            </Button>
+            <Slider
+              aria-label="Simulation playback tick"
+              className="min-w-0 flex-1"
+              disabled={sampleCount < 2}
+              max={Math.max(0, sampleCount - 1)}
+              onValueChange={([value]) => {
+                setPlaying(false);
+                setSampleIndex(value ?? 0);
+              }}
+              step={1}
+              value={[Math.min(sampleIndex, Math.max(0, sampleCount - 1))]}
+            />
+            <span className="whitespace-nowrap text-sm font-medium tabular-nums">
+              {selectedSample ? `Tick ${selectedSample.tick}` : "No ticks"}
+            </span>
+          </Card>
         </Card>
 
-        <Card
-          aria-label="Simulation timeline"
-          className="flex-row items-center gap-3 px-3 py-2"
-        >
-          <Button
-            aria-label={playing ? "Pause playback" : "Play playback"}
-            disabled={sampleCount < 2}
-            onClick={() => {
-              if (!playing && sampleIndex >= sampleCount - 1) setSampleIndex(0);
-              setPlaying((current) => !current);
-            }}
-            size="icon"
-            variant="secondary"
-          >
-            {playing ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />}
-          </Button>
-          <Slider
-            aria-label="Simulation playback tick"
-            className="min-w-0 flex-1"
-            disabled={sampleCount < 2}
-            max={Math.max(0, sampleCount - 1)}
-            onValueChange={([value]) => {
-              setPlaying(false);
-              setSampleIndex(value ?? 0);
-            }}
-            step={1}
-            value={[Math.min(sampleIndex, Math.max(0, sampleCount - 1))]}
-          />
-          <span className="whitespace-nowrap font-mono text-xs text-muted-foreground">
-            {selectedSample ? `Tick ${selectedSample.tick}` : "No ticks"}
-          </span>
-        </Card>
+        {selectedSample && <RunComparison apiUrl={apiUrl} theme={theme} runs={runs} run={run} sample={selectedSample} />}
+        <p className="text-xs text-muted-foreground">Numbers mark ignition sources. The dashed outline shows the affected area at the selected tick.</p>
       </div>
 
-      <div className={`grid gap-4 ${mapExpanded ? "lg:grid-cols-2" : "grid-cols-1"}`}>
+      <div className={`grid gap-4 ${sceneExpanded ? "lg:grid-cols-2" : "grid-cols-1"}`}>
         {charts}
       </div>
     </section>

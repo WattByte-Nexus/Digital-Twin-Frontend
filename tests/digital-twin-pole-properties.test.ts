@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { DigitalTwinPowerLineAsset } from "../apps/geolibre-desktop/src/lib/digital-twin-assets";
 import { createDigitalTwinPolePropertiesAsset } from "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-pole-properties";
-import { buildDigitalTwinPowerLineNetwork } from "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-power-line-rendering";
+import { buildDigitalTwinPowerLineNetwork } from "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-network";
 
 const lines: DigitalTwinPowerLineAsset[] = [
   {

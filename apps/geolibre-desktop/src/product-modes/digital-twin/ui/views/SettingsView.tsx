@@ -2,8 +2,7 @@ import {
   Avatar,
   AvatarFallback,
   Button,
-  DEFAULT_DIGITAL_TWIN_MAP_DISPLAY_SETTINGS,
-  DigitalTwinMapSettings,
+  Label,
   Input,
   ScrollArea,
   SelectMenu,
@@ -18,7 +17,6 @@ import {
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
-  type DigitalTwinMapDisplaySettings,
 } from "@geolibre/ui";
 import {
   ArrowLeft,
@@ -48,10 +46,6 @@ export interface SettingsViewProps {
   theme: "light" | "dark";
   onToggleTheme: () => void;
   workspace?: {
-    mapDisplaySettings: DigitalTwinMapDisplaySettings;
-    onMapDisplaySettingsChange: (
-      settings: DigitalTwinMapDisplaySettings
-    ) => void;
     viewMode: "3d" | "plan";
     onViewModeChange: (mode: "3d" | "plan") => void;
     onOpenScenarios: () => void;
@@ -442,25 +436,26 @@ export function SettingsView({
                 />
               ) : activeSection === "workspace-map" && workspace ? (
                 <>
-                  <DigitalTwinMapSettings
-                    value={workspace.mapDisplaySettings}
-                    viewMode={workspace.viewMode}
-                    onValueChange={workspace.onMapDisplaySettingsChange}
-                    onViewModeChange={workspace.onViewModeChange}
-                  />
+                  <div className="space-y-2">
+                    <Label htmlFor="scene-view-mode">Camera view</Label>
+                    <SelectMenu value={workspace.viewMode} onValueChange={(mode) => workspace.onViewModeChange(mode as "3d" | "plan")}>
+                      <SelectMenuTrigger id="scene-view-mode" className="min-h-11 w-full"><SelectMenuValue /></SelectMenuTrigger>
+                      <SelectMenuContent className={`${theme === "dark" ? "dark" : "theme-light"} surface-glass-overlay min-w-[var(--radix-select-trigger-width)]`}>
+                        <SelectMenuItem value="3d">3D view</SelectMenuItem>
+                        <SelectMenuItem value="plan">Plan view</SelectMenuItem>
+                      </SelectMenuContent>
+                    </SelectMenu>
+                  </div>
                   <div className="flex justify-end">
                     <Button
                       className="min-h-11"
                       onClick={() => {
-                        workspace.onMapDisplaySettingsChange(
-                          DEFAULT_DIGITAL_TWIN_MAP_DISPLAY_SETTINGS
-                        );
                         workspace.onViewModeChange("3d");
                       }}
                       type="button"
                       variant="outline"
                     >
-                      Restore map defaults
+                      Restore camera defaults
                     </Button>
                   </div>
                 </>

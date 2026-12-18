@@ -4,7 +4,7 @@ import {
   TableHead, TableHeader, TableRow,
 } from "@geolibre/ui";
 import { Activity } from "lucide-react";
-import type { DigitalTwinPowerLineAsset } from "../../../lib/digital-twin-assets";
+import { usesOlderWeather, type DigitalTwinPowerLineAsset } from "../../../lib/digital-twin-assets";
 
 /** Display completed conductor calculations, their weather time, and detail links. */
 export function LivePhysicsPopover({ lines, weatherVersion, theme, onOpenAsset }: {
@@ -13,10 +13,10 @@ export function LivePhysicsPopover({ lines, weatherVersion, theme, onOpenAsset }
   theme: "light" | "dark";
   onOpenAsset: (assetId: string) => void;
 }) {
-  const completed = lines.filter(line => line.latestPhysics?.status === "succeeded");
-  const pending = lines.filter(line => !line.latestPhysics || (weatherVersion !== null &&
-    Date.parse(line.latestPhysics.weatherVersion) < Date.parse(weatherVersion))).length;
-  const failed = lines.filter(line => line.latestPhysics?.status === "failed").length;
+  const current = lines.filter(line => line.latestPhysics && !usesOlderWeather(line.latestPhysics, weatherVersion));
+  const completed = current.filter(line => line.latestPhysics?.status === "succeeded");
+  const pending = lines.length - current.length;
+  const failed = current.length - completed.length;
   const maxDisplacement = Math.max(0, ...completed.map(line =>
     line.latestPhysics?.status === "succeeded" ? Math.abs(line.latestPhysics.maxDisplacementM) : 0));
   const themeClass = theme === "dark" ? "dark" : "theme-light";
@@ -46,6 +46,7 @@ export function LivePhysicsPopover({ lines, weatherVersion, theme, onOpenAsset }
                   <TableCell>
                     <Button variant="link" className="h-auto min-h-11 max-w-40 justify-start whitespace-normal p-0 text-left" onClick={() => onOpenAsset(line.assetId)}>{line.name ?? `Span ${index + 1}`}</Button>
                     <div className="text-xs text-muted-foreground">{physics ? new Date(physics.weatherVersion).toLocaleString() : "Awaiting calculation"}</div>
+                    {physics && usesOlderWeather(physics, weatherVersion) && <div className="text-xs font-medium">Older weather</div>}
                     {physics && <div className="text-xs text-muted-foreground">Tick {physics.tick} · {physics.source}</div>}
                   </TableCell>
                   <TableCell className="text-right tabular-nums">{physics?.status === "succeeded" ? `${physics.windSpeedMps.toFixed(1)} m/s` : "—"}</TableCell>

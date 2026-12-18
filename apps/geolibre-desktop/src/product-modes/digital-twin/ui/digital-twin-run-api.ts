@@ -1,4 +1,4 @@
-import booleanIntersects from "@turf/boolean-intersects";
+import { exposedAssets } from "./run-exposure";
 import type { Feature, FeatureCollection, GeoJsonProperties, Geometry } from "geojson";
 import { requestDigitalTwinJson } from "../../../lib/digital-twin-api";
 import type { DigitalTwinWireRun } from "../../../lib/digital-twin-runs";
@@ -85,21 +85,6 @@ async function getJson<T>(
 
 function resultProperties(result: FeatureCollection): NonNullable<GeoJsonProperties> {
   return result.features[0]?.properties ?? {};
-}
-
-function exposedAssets(
-  result: FeatureCollection,
-  assets: FeatureCollection,
-): Array<Feature<Geometry, GeoJsonProperties>> {
-  const footprints = result.features.filter(
-    (feature): feature is Feature<Geometry, GeoJsonProperties> => feature.geometry !== null,
-  );
-  if (footprints.length === 0) return [];
-  return assets.features.filter(
-    (asset): asset is Feature<Geometry, GeoJsonProperties> =>
-      asset.geometry !== null &&
-      footprints.some((footprint) => booleanIntersects(footprint, asset)),
-  );
 }
 
 export async function loadRunTab(

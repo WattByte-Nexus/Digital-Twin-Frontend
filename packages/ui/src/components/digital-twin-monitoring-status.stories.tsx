@@ -6,7 +6,7 @@ const meta = {
   title: "Digital Twin/Monitoring Status",
   component: DigitalTwinMonitoringStatus,
   args: {
-    detail: "Updated 2 min ago",
+    detail: "Weather data loaded",
     label: "Current",
     onOpenDiagnostics: fn(),
     themeMode: "dark",
@@ -24,15 +24,32 @@ export const Current: Story = {};
 
 export const Degraded: Story = {
   args: {
-    detail: "Weather input stale since 10:42 MDT",
-    label: "Degraded",
+    detail: "Live conditions may have changed.",
+    label: "Stale weather",
+    observedAt: new Date(Date.now() - 9000000).toISOString(),
+    onOpenWeather: fn(),
     tone: "degraded",
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(canvas.getByRole("status")).toHaveTextContent(
+      "Stale weather. Live conditions may have changed."
+    );
+    await userEvent.click(
+      canvas.getByRole("button", { name: /stale weather.*2 hours ago/i })
+    );
+    const menu = within(document.body);
+    await expect(menu.getByText(/Last observation/)).toBeVisible();
+    await userEvent.click(
+      menu.getByRole("menuitem", { name: "Weather details" })
+    );
+    await expect(args.onOpenWeather).toHaveBeenCalledOnce();
   },
 };
 
 export const Offline: Story = {
   args: {
-    detail: "Last contact 18 min ago",
+    detail: "Unable to connect",
     label: "Offline",
     tone: "offline",
   },
@@ -52,8 +69,6 @@ export const MenuOpen: Story = {
         name: /monitoring status: current/i,
       })
     );
-    await expect(
-      within(document.body).getByText("Decision-support diagnostics")
-    ).toBeVisible();
+    await expect(within(document.body).getByText("Diagnostics")).toBeVisible();
   },
 };

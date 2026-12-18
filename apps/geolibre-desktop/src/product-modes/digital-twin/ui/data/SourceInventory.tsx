@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { fetchDigitalTwinSources, fetchDigitalTwinEarthEngineMetadata, type DigitalTwinConfiguredSource, type DigitalTwinEarthEngineMetadata } from "../../../../lib/digital-twin-sources";
 import { fetchDigitalTwinRegionalEarthEngineLayers, prepareDigitalTwinEarthEngineCog, type DigitalTwinEarthEngineLayer } from "../../../../lib/digital-twin-earth-engine";
 
-export function SourceInventory({ apiUrl, regionId, regionName, activeRasterIds, canPreviewMap, onRasterPrepared, onRasterRemoved }: { apiUrl: string; regionId: string; regionName: string; activeRasterIds: readonly string[]; canPreviewMap: boolean; onRasterPrepared: (layer: DigitalTwinEarthEngineLayer) => void; onRasterRemoved?: (layerId: string) => void }) {
+export function SourceInventory({ apiUrl, regionId, regionName, activeRasterIds, canPreviewMap, onRasterPrepared, onRasterRemoved }: { apiUrl: string; regionId: string; regionName: string; activeRasterIds: readonly string[]; canPreviewMap: boolean; onRasterPrepared?: (layer: DigitalTwinEarthEngineLayer) => void; onRasterRemoved?: (layerId: string) => void }) {
   const [sources, setSources] = useState<DigitalTwinConfiguredSource[]>([]);
   const [metadata, setMetadata] = useState<DigitalTwinEarthEngineMetadata | null>(null);
   const [layers, setLayers] = useState<DigitalTwinEarthEngineLayer[]>([]);
@@ -29,7 +29,7 @@ export function SourceInventory({ apiUrl, regionId, regionName, activeRasterIds,
   }, [apiUrl, regionId, regionName, requestKey]);
   async function show(layer: DigitalTwinEarthEngineLayer) {
     const controller = new AbortController(); preparation.current?.abort(); preparation.current = controller; setPreparing(layer.id); setError(null);
-    try { await prepareDigitalTwinEarthEngineCog(layer, { signal: controller.signal }); if (controller.signal.aborted) return; onRasterPrepared({ ...layer, artifactReady: true }); }
+    try { await prepareDigitalTwinEarthEngineCog(layer, { signal: controller.signal }); if (controller.signal.aborted) return; onRasterPrepared?.({ ...layer, artifactReady: true }); }
     catch (cause) { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Layer preparation failed."); }
     finally { if (preparation.current === controller) { preparation.current = null; setPreparing(null); } }
   }
@@ -38,8 +38,8 @@ export function SourceInventory({ apiUrl, regionId, regionName, activeRasterIds,
     {!loading && !sources.length && !error ? <p className="text-sm text-muted-foreground">No enabled sources are configured for this region.</p> : null}
     {sources.map((source) => <div className="flex flex-wrap items-center gap-2" key={source.source_id}><span className="text-sm font-medium">{source.kind}</span><span className="text-sm text-muted-foreground">{source.provider}</span><Badge variant="outline">Source {source.ready ? "ready" : "not ready"}</Badge></div>)}
     {metadata ? <p className="text-sm text-muted-foreground">Earth Engine: {metadata.crs}; selected datasets: {metadata.datasets.join(", ") || "none"}.</p> : null}
-    {layers.map((layer) => <div key={layer.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border p-3"><div><p className="font-medium">{layer.name}</p><p className="text-xs text-muted-foreground">{layer.band} {layer.units} · Source {layer.sourceReady ? "ready" : "not ready"} · COG {layer.artifactReady ? "ready" : "requires preparation"}</p></div>{activeRasterIds.includes(layer.id) && onRasterRemoved ? <Button variant="outline" onClick={() => onRasterRemoved(layer.id)}>Hide layer</Button> : <Button disabled={!canPreviewMap || (!layer.sourceReady && !layer.artifactReady) || preparing !== null} onClick={() => void show(layer)}>{preparing === layer.id ? "Preparing…" : activeRasterIds.includes(layer.id) ? "Show layer again" : "Show on map"}</Button>}</div>)}
-    {!canPreviewMap ? <p className="text-sm text-muted-foreground">Open an authorized Digital Twin workspace to preview layers on the map.</p> : null}
+    {layers.map((layer) => <div key={layer.id} className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-border p-3"><div><p className="font-medium">{layer.name}</p><p className="text-xs text-muted-foreground">{layer.band} {layer.units} · Source {layer.sourceReady ? "ready" : "not ready"} · COG {layer.artifactReady ? "ready" : "requires preparation"}</p></div>{activeRasterIds.includes(layer.id) && onRasterRemoved ? <Button variant="outline" onClick={() => onRasterRemoved(layer.id)}>Hide layer</Button> : <Button disabled={!canPreviewMap || !onRasterPrepared || (!layer.sourceReady && !layer.artifactReady) || preparing !== null} onClick={() => void show(layer)}>{preparing === layer.id ? "Preparing…" : activeRasterIds.includes(layer.id) ? "Show layer again" : "Show on map"}</Button>}</div>)}
+    {!canPreviewMap ? <p className="text-sm text-muted-foreground">Layer preview is unavailable in this view.</p> : null}
     {preparing ? <Button variant="outline" onClick={() => preparation.current?.abort()}>Cancel layer preparation</Button> : null}
   </CardContent></Card>;
 }

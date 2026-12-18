@@ -33,7 +33,6 @@ const defaultArgs = {
   onOpenAlerts: fn(),
   onOpenDiagnostics: fn(),
   onOpenExpertWorkspace: fn(),
-  onOpenHelp: fn(),
   onOpenSearch: fn(),
   onSignOut: fn(),
   onToggleTheme: fn(),

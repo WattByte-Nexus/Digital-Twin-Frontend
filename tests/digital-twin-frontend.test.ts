@@ -20,20 +20,6 @@ const assetsViewSource = readFileSync(
   ),
   "utf8"
 );
-const lidarSource = readFileSync(
-  new URL(
-    "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-lidar.ts",
-    import.meta.url
-  ),
-  "utf8"
-);
-const mapModuleSource = readFileSync(
-  new URL(
-    "../apps/geolibre-desktop/src/product-modes/digital-twin/digital-twin-map-module.ts",
-    import.meta.url
-  ),
-  "utf8"
-);
 const scenarioBuilderSource = readFileSync(
   new URL(
     "../apps/geolibre-desktop/src/product-modes/digital-twin/ui/views/ScenarioBuilder.tsx",
@@ -102,7 +88,7 @@ describe("Digital Twin frontend composition", () => {
     assert.doesNotMatch(workspaceSource, /id: "boulder"/);
   });
 
-  it("places map controls in a dedicated subtoolbar below the application header", () => {
+  it("keeps a separate navigation landmark and shares the header row on wide screens", () => {
     assert.match(
       topbarSource,
       /<\/header>\s*\{mapToolbar \? \(\s*<nav\s+aria-label="Map controls"/
@@ -111,6 +97,8 @@ describe("Digital Twin frontend composition", () => {
       topbarSource,
       /<header[\s\S]*?\{mapToolbar \? \([\s\S]*?<\/header>/
     );
+    assert.ok(topbarSource.includes("@[65rem]/chrome:contents"));
+    assert.ok(topbarSource.includes("@[65rem]/chrome:flex-1"));
     assert.equal(topbarSource.match(/border-b border-separator/g)?.length, 2);
     assert.match(topbarSource, /<nav[\s\S]*?bg-card/);
   });
@@ -118,17 +106,11 @@ describe("Digital Twin frontend composition", () => {
   it("shows the live map controls while the scenario builder is open", () => {
     assert.match(
       workspaceSource,
-      /const showLiveMapChrome =\s*!settingsOpen &&[\s\S]*?\(activeDestination === "live" \|\|\s*\(activeDestination === "scenarios" && scenarioBuilderOpen\)\)/
+      /const showLiveSceneChrome =\s*!settingsOpen &&[\s\S]*?\(activeDestination === "live" \|\|\s*\(activeDestination === "scenarios" && scenarioBuilderOpen\)\)/
     );
-    assert.match(workspaceSource, /mapToolbar=\{\s*showLiveMapChrome \?/);
+    assert.match(workspaceSource, /mapToolbar=\{\s*showLiveSceneChrome \?/);
   });
 
-  it("keeps operational asset auto-fit from overriding the run camera", () => {
-    assert.match(
-      workspaceSource,
-      /if \(!showLiveMapChrome \|\| !mapInstance\) return;[\s\S]*?mapInstance\.fitBounds\([\s\S]*?regionAssets,[\s\S]*?regionalPowerLines,[\s\S]*?showLiveMapChrome,/
-    );
-  });
 
   it("keeps the scenario map interactive behind draggable floating panels", () => {
     assert.match(
@@ -159,7 +141,7 @@ describe("Digital Twin frontend composition", () => {
   it("keeps simulation weather distinct from map appearance", () => {
     assert.match(scenarioBuilderSource, /fetchDigitalTwinWeatherPage/);
     assert.match(scenarioBuilderSource, /Base weather version/);
-    assert.match(scenarioBuilderSource, /Map appearance and lighting do not change these inputs/);
+    assert.match(scenarioBuilderSource, /Scene appearance and lighting do not change these inputs/);
     assert.match(workspaceSource, /<WeatherSettingsFloatingPanel/);
   });
 
@@ -170,42 +152,12 @@ describe("Digital Twin frontend composition", () => {
     assert.match(scenarioBuilderSource, /Bounded UTC interval/);
   });
 
-  it("owns the weather-to-map controller in the shared production component", () => {
-    assert.match(workspaceSource, /createWeatherSunSimulationController/);
-    assert.match(workspaceSource, /<WeatherSettingsFloatingPanel/);
-    assert.match(
-      workspaceSource,
-      /onValueChange=\{handleWeatherSettingsChange\}/
-    );
-  });
 
-  it("streams the active region point cloud from the Digital Twin Engine", () => {
-    assert.match(workspaceSource, /fetchActiveDigitalTwinPointCloud/);
-    assert.match(workspaceSource, /new AbortController\(\)/);
-    assert.match(workspaceSource, /createDigitalTwinMapSurfaceLayers/);
-    assert.match(mapModuleSource, /createDigitalTwinPointCloudLayer/);
-    assert.match(mapModuleSource, /DIGITAL_TWIN_SHARED_SURFACE/);
-    assert.match(workspaceSource, /Point-cloud metadata loading/);
-    assert.match(workspaceSource, /aria-live="polite"/);
-    assert.doesNotMatch(workspaceSource, /createGoldenUsgsLidarLayer/);
-    assert.doesNotMatch(workspaceSource, /\/data\/usgs-lidar\/golden-city/);
-  });
 
-  it("renders canonical assets through one shared surface module", () => {
-    assert.match(workspaceSource, /observeDigitalTwinAssets/);
-    assert.match(mapModuleSource, /createDigitalTwinPowerLineLayers/);
-    assert.match(mapModuleSource, /resolveDigitalTwinPowerPoleModelUrl/);
-    assert.match(workspaceSource, /surfaceLayers=\{surfaceLayers\}/);
-    assert.doesNotMatch(workspaceSource, /createDigitalTwinPowerLineLayers/);
-    assert.doesNotMatch(workspaceSource, /createDigitalTwinPointCloudLayer/);
-    assert.doesNotMatch(workspaceSource, /fetchDigitalTwinPowerLines/);
-    assert.doesNotMatch(workspaceSource, /new MapLibreOverlay/);
-  });
 
   it("opens an API-backed asset catalog from its own workspace destination", () => {
     assert.match(workspaceSource, /activeDestination === "assets"/);
     assert.match(workspaceSource, /<AssetsView/);
-    assert.match(workspaceSource, /regionalPowerLines\.map\(\(asset\) =>/);
     assert.doesNotMatch(workspaceSource, /const WORKSPACE_ASSETS/);
     assert.match(assetsViewSource, /fetchDigitalTwinAssets/);
     assert.match(assetsViewSource, /importDigitalTwinAssetCsv/);
@@ -252,30 +204,7 @@ describe("Digital Twin frontend composition", () => {
     );
   });
 
-  it("wires every view toolbar action to the persistent map instance", () => {
-    assert.match(
-      workspaceSource,
-      /const changeViewMode = \(mode: "3d" \| "plan"\)[\s\S]*?mapRef\.current\?\.easeTo/
-    );
-    assert.match(
-      workspaceSource,
-      /onResetOrientation=\{\(\) => \{[\s\S]*?bearing: 0/
-    );
-    assert.match(
-      workspaceSource,
-      /referenceOverlayVisibility=\{displaySettings\}/
-    );
-  });
 
-  it("refines point clouds within the interactive memory budget", () => {
-    assert.match(lidarSource, /maximumScreenSpaceError:\s*8/);
-    assert.match(lidarSource, /maximumMemoryUsage:\s*256/);
-    assert.match(lidarSource, /memoryAdjustedScreenSpaceError:\s*true/);
-    assert.match(lidarSource, /pointSize:\s*1/);
-    assert.match(lidarSource, /sizeUnits:\s*"pixels"/);
-    assert.match(lidarSource, /MISSING_POINT_RGB_VERTEX_INJECTION/);
-    assert.match(workspaceSource, /missing RGB is shown in cyan/);
-  });
 
   it("does not ship the obsolete frontend-bundled Golden point cloud", () => {
     const bundledDatasetPath = ["/data", "usgs-lidar", "golden-city"].join("/");
@@ -294,19 +223,6 @@ describe("Digital Twin frontend composition", () => {
     assert.equal(rootPackageSource.includes(buildCommand), false);
   });
 
-  it("composites time-of-day lighting above every map canvas", () => {
-    const mapIndex = workspaceSource.indexOf("<SatelliteTerrainMap");
-    const lightingIndex = workspaceSource.indexOf(
-      'data-time-of-day-lighting="true"'
-    );
-    const monitoringIndex = workspaceSource.indexOf(
-      "<DigitalTwinMonitoringStatus"
-    );
-
-    assert.ok(mapIndex >= 0);
-    assert.ok(lightingIndex > mapIndex);
-    assert.ok(monitoringIndex > lightingIndex);
-  });
 
   it("keeps diagnostic status and the conductor network card out of the map", () => {
     assert.doesNotMatch(workspaceSource, /<DigitalTwinMapStatus/);

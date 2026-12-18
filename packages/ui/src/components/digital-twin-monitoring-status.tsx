@@ -1,4 +1,11 @@
-import { Activity, CircleCheck, CloudOff, ShieldCheck } from "lucide-react";
+import { formatDistanceToNowStrict } from "date-fns";
+import {
+  Activity,
+  CircleCheck,
+  CloudOff,
+  CloudSun,
+  TriangleAlert,
+} from "lucide-react";
 import { cn } from "../lib/utils";
 import { Badge } from "./badge";
 import { Button } from "./button";
@@ -15,8 +22,10 @@ export type DigitalTwinMonitoringTone = "current" | "degraded" | "offline";
 
 export interface DigitalTwinMonitoringStatusProps {
   className?: string;
-  detail?: string;
-  label?: string;
+  detail: string;
+  label: string;
+  observedAt?: string | null;
+  onOpenWeather?: () => void;
   themeMode?: "light" | "dark";
   tone?: DigitalTwinMonitoringTone;
   onOpenDiagnostics?: () => void;
@@ -33,24 +42,44 @@ const monitoringStyles: Record<DigitalTwinMonitoringTone, string> = {
 
 export function DigitalTwinMonitoringStatus({
   className,
-  detail = "Updated 2 min ago",
-  label = "Current",
+  detail,
+  label,
+  observedAt,
+  onOpenWeather,
   themeMode = "dark",
   tone = "current",
   onOpenDiagnostics,
 }: DigitalTwinMonitoringStatusProps) {
-  const MonitoringIcon = tone === "offline" ? CloudOff : CircleCheck;
+  const MonitoringIcon =
+    tone === "offline"
+      ? CloudOff
+      : tone === "current"
+      ? CircleCheck
+      : TriangleAlert;
+  const observation =
+    observedAt && Number.isFinite(Date.parse(observedAt))
+      ? new Date(observedAt)
+      : null;
+  const summary = observation
+    ? formatDistanceToNowStrict(observation, {
+        addSuffix: true,
+        roundingMethod: "floor",
+      })
+    : detail;
   const themeClassName = themeMode === "dark" ? "dark" : "theme-light";
   const overlayClassName = cn(themeClassName, "surface-glass-overlay");
 
   return (
     <DropdownMenu>
+      <span role="status" className="sr-only">
+        {label}. {detail}
+      </span>
       <DropdownMenuTrigger asChild>
         <Button
-          aria-label={`Monitoring status: ${label}. ${detail}`}
+          aria-label={`Monitoring status: ${label}. ${summary}`}
           className={cn(
             themeClassName,
-            "group h-9 shrink-0 rounded-full p-0 hover:bg-transparent hover:text-inherit",
+            "group relative h-9 max-w-full shrink-0 after:absolute after:inset-x-0 after:-inset-y-1 rounded-full p-0 hover:bg-transparent hover:text-inherit",
             className
           )}
           size="sm"
@@ -59,14 +88,14 @@ export function DigitalTwinMonitoringStatus({
         >
           <Badge
             className={cn(
-              "h-9 gap-1.5 rounded-full px-3 text-xs font-semibold transition-[filter] group-hover:brightness-110",
+              "h-9 min-w-0 max-w-full gap-1.5 rounded-full px-3 text-xs font-semibold transition-[filter] group-hover:brightness-110",
               monitoringStyles[tone]
             )}
             variant="outline"
           >
             <MonitoringIcon aria-hidden="true" className="h-3.5 w-3.5" />
             <span>{label}</span>
-            <span className="font-normal opacity-80">· {detail}</span>
+            <span className="truncate font-normal opacity-80">· {summary}</span>
           </Badge>
         </Button>
       </DropdownMenuTrigger>
@@ -76,28 +105,43 @@ export function DigitalTwinMonitoringStatus({
           overlayClassName,
           "w-72 min-w-[var(--radix-dropdown-menu-trigger-width)]"
         )}
+        aria-label="Monitoring details"
       >
-        <DropdownMenuLabel>Monitoring summary</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem onSelect={onOpenDiagnostics}>
-          <Activity
-            aria-hidden="true"
-            className="me-2 h-4 w-4 text-muted-foreground"
-          />
-          <span>
-            <span className="block">{label}</span>
-            <span className="block text-xs text-muted-foreground">
-              {detail}
+        <DropdownMenuLabel>
+          {label}
+          {observation && (
+            <span className="mt-1 block text-xs tabular-nums">
+              Last observation{" "}
+              {observation.toLocaleString(undefined, {
+                month: "short",
+                day: "numeric",
+                year: "numeric",
+                hour: "numeric",
+                minute: "2-digit",
+                timeZoneName: "short",
+              })}
             </span>
+          )}
+          <span className="mt-1 block text-sm font-normal text-muted-foreground">
+            {detail}
           </span>
-        </DropdownMenuItem>
-        <DropdownMenuItem onSelect={onOpenDiagnostics}>
-          <ShieldCheck
-            aria-hidden="true"
-            className="me-2 h-4 w-4 text-muted-foreground"
-          />
-          Decision-support diagnostics
-        </DropdownMenuItem>
+        </DropdownMenuLabel>
+        {(onOpenWeather || onOpenDiagnostics) && <DropdownMenuSeparator />}
+        {onOpenWeather && (
+          <DropdownMenuItem className="min-h-11 gap-2" onSelect={onOpenWeather}>
+            <CloudSun aria-hidden="true" className="size-4" />
+            Weather details
+          </DropdownMenuItem>
+        )}
+        {onOpenDiagnostics && (
+          <DropdownMenuItem
+            className="min-h-11 gap-2"
+            onSelect={onOpenDiagnostics}
+          >
+            <Activity aria-hidden="true" className="size-4" />
+            Diagnostics
+          </DropdownMenuItem>
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   );

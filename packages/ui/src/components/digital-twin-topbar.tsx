@@ -2,7 +2,6 @@ import {
   Activity,
   ChevronDown,
   ChevronUp,
-  CircleHelp,
   ExternalLink,
   LogOut,
   Moon,
@@ -16,6 +15,8 @@ import { type ReactNode, useState } from "react";
 import { cn } from "../lib/utils";
 import { Avatar, AvatarFallback } from "./avatar";
 import { Button } from "./button";
+import { DigitalTwinHelp } from "./digital-twin-help";
+import { Kbd } from "./kbd";
 import {
   DigitalTwinAlertsDropdown,
   type DigitalTwinAlertSummary,
@@ -55,7 +56,6 @@ export interface DigitalTwinTopbarProps {
   onOpenAlerts?: () => void;
   onOpenDiagnostics?: () => void;
   onOpenExpertWorkspace?: () => void;
-  onOpenHelp?: () => void;
   onOpenSearch?: () => void;
   onSignOut?: () => void;
   onToggleTheme?: () => void;
@@ -77,7 +77,7 @@ function IconAction({
       <TooltipTrigger asChild>
         <Button
           aria-label={label}
-          className="h-10 w-10 shrink-0 text-muted-foreground hover:text-foreground"
+          className="h-11 w-11 shrink-0 text-muted-foreground hover:text-foreground"
           onClick={onClick}
           size="icon"
           type="button"
@@ -122,7 +122,6 @@ export function DigitalTwinTopbar({
   onOpenAlerts,
   onOpenDiagnostics,
   onOpenExpertWorkspace,
-  onOpenHelp,
   onOpenSearch,
   onSignOut,
   onToggleTheme,
@@ -136,11 +135,14 @@ export function DigitalTwinTopbar({
 
   return (
     <TooltipProvider delayDuration={300}>
+      <div className="@container/chrome shrink-0">
+      <div className={cn(mapToolbar && "@[65rem]/chrome:flex @[65rem]/chrome:items-center @[65rem]/chrome:border-b @[65rem]/chrome:border-separator @[65rem]/chrome:bg-card @[65rem]/chrome:px-3")}>
       <header
         aria-label="Digital Twin application header"
         className={cn(
           themeClassName,
-          "@container/topbar flex h-16 w-full min-w-0 shrink-0 items-center border-b border-separator bg-card px-4 text-card-foreground shadow-none"
+          "@container/topbar flex h-16 w-full min-w-0 shrink-0 items-center border-b border-separator bg-card px-4 text-card-foreground shadow-none",
+          mapToolbar && "@[65rem]/chrome:contents"
         )}
       >
         {sidebarTrigger ? (
@@ -149,12 +151,12 @@ export function DigitalTwinTopbar({
           </div>
         ) : null}
 
-        <div className="ms-auto flex min-w-0 items-center gap-1 @sm/topbar:gap-1.5">
+        <div className="order-last ms-auto flex min-w-0 items-center gap-1 @sm/topbar:gap-1.5">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
                 aria-label="Search regions, assets, and runs"
-                className="hidden h-10 gap-2 px-2.5 text-muted-foreground hover:text-foreground @sm/topbar:inline-flex"
+                className="h-11 min-w-11 gap-2 px-2.5 text-muted-foreground hover:text-foreground"
                 onClick={onOpenSearch}
                 size="sm"
                 type="button"
@@ -164,9 +166,7 @@ export function DigitalTwinTopbar({
                 <span className="hidden text-xs @5xl/topbar:inline">
                   Search
                 </span>
-                <kbd className="hidden rounded border bg-muted px-1.5 py-0.5 font-sans text-[10px] font-medium text-muted-foreground @[96rem]/topbar:inline">
-                  /
-                </kbd>
+                <Kbd className="hidden @5xl/topbar:inline-flex">/</Kbd>
               </Button>
             </TooltipTrigger>
             <TooltipContent className={overlayClassName}>
@@ -181,12 +181,7 @@ export function DigitalTwinTopbar({
             overlayClassName={overlayClassName}
           />
 
-          <IconAction
-            icon={CircleHelp}
-            label="Help and keyboard shortcuts"
-            onClick={onOpenHelp}
-            overlayClassName={overlayClassName}
-          />
+          <DigitalTwinHelp theme={themeMode} />
 
           {onOpenAlerts || alerts.length > 0 || alertsCount > 0 ? <DigitalTwinAlertsDropdown
             alerts={alerts}
@@ -277,6 +272,7 @@ export function DigitalTwinTopbar({
           className={cn(
             themeClassName,
             "flex w-full min-w-0 shrink-0 items-center border-b border-separator bg-card text-card-foreground shadow-none",
+            "@[65rem]/chrome:h-16 @[65rem]/chrome:flex-1 @[65rem]/chrome:border-0 @[65rem]/chrome:px-0",
             isMapToolbarCollapsed
               ? "h-8 justify-end px-3"
               : "h-12 overflow-x-auto px-4"
@@ -301,7 +297,7 @@ export function DigitalTwinTopbar({
                 <TooltipTrigger asChild>
                   <Button
                     aria-label="Collapse map controls"
-                    className="ms-auto h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground"
+                    className="ms-auto size-11 shrink-0 text-muted-foreground hover:text-foreground"
                     onClick={() => setIsMapToolbarCollapsed(true)}
                     size="icon"
                     type="button"
@@ -318,6 +314,8 @@ export function DigitalTwinTopbar({
           )}
         </nav>
       ) : null}
+      </div>
+      </div>
     </TooltipProvider>
   );
 }
