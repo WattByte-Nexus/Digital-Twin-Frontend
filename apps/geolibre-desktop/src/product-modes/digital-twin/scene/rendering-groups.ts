@@ -1,4 +1,11 @@
-// Terrain and buildings draw together in group zero. Survey depth is shared
-// in Realistic and cleared for analytical overlays. Selection stays on top.
+import type { Scene } from "@babylonjs/core/scene";
+import type { TwinVisualizationMode } from "./types";
+
 export const SURVEY_RENDERING_GROUP = 1;
 export const SELECTION_RENDERING_GROUP = 2;
+
+// Buildings always share depth with the hillside. A regional elevation model
+// can sit above measured pole tops, so only survey-aligned ground may hide them.
+export function setSurveyDepth(scene: Scene, mode: TwinVisualizationMode, hasSurveyGround: boolean) {
+  scene.setRenderingAutoClearDepthStencil(SURVEY_RENDERING_GROUP, mode !== "realistic" || !hasSurveyGround);
+}
