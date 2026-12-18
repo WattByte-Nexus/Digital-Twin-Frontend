@@ -55,7 +55,7 @@ The baseline for this review was `2ab68856`. The two viewers loaded the same arc
 | Find a street or asset | Upright labels, independent reference groups, asset picking, inspector, preview moves and resets | The toolbar controls map detail. Check label density on high-DPI displays. |
 | Inspect a tree | Matching captured crowns suppress the synthetic shell. Inventory trees remain visible. | Test the current ground-inclusive scan at both neighborhood and individual tree scale. |
 | Monitor lines | The selected span has a contrasting outline and shows calculation status and readings in the inspector. | The archive has pending records only. Check against current Engine weather. |
-| Change time | The clock changes sky, scene tint and directional terrain lighting. | The old geographic night mask and raster saturation adjustments remain distinct. |
+| Change time | Manual time changes sky, scene tint and directional terrain lighting. Auto uses a clear daylight view. | The old geographic night mask and raster saturation adjustments remain distinct. |
 | Preview Data | An archived survey and a synthetic gradient rendered. A separate browser test covers opening another region’s survey. | Check a production masked GeoTIFF and a non-active published survey under a real session. |
 | Set up and replay a run | Placement, drag, pause, undo, redo, tick changes and overlay removal passed with fixtures. | Compare a real run against its recorded geometry in Plan and at steep viewing angles. |
 
@@ -99,7 +99,7 @@ Unused requests are cancelled. Hidden or parked scenes pause loading. Source cha
 
 Terrain represents ground elevation, not buildings visible in the photograph. Detailed engineering geometry remains a separate data layer.
 
-The camera-centered sky dome uses vertex colors and disappears in Plan. The clock and regional solar position control its colors, the scene tint and a directional light on the satellite surface. Terrain normals follow the slopes and exclude vertical tile skirts. Showing survey points reduces satellite brightness. Data colors and captured points use unlit materials. The screen tint sits above the WebGL image and below the labels.
+The camera-centered sky dome uses vertex colors and disappears in Plan. Auto uses a sunny sky regardless of observed weather. Manual time previews the regional solar position, including twilight and night. Haze starts at least 600 m away and at least four camera radii from the viewer. Terrain normals follow the slopes and exclude vertical tile skirts. Showing survey points reduces satellite brightness. Data colors and captured points use unlit materials. The screen tint sits above the WebGL image and below the labels.
 
 ## Renderer stability checks
 
@@ -136,7 +136,7 @@ The toolbar's **Layers** menu groups reference labels and geographic detail in o
 - City/place names, road names and route numbers, points of interest, water names.
 - Roads/paths, water features, buildings, parks/green space, administrative boundaries.
 
-**Buildings** uses the Streets vector layer. In perspective from zoom 15, extrudable footprints with valid heights get terrain-anchored walls and flat roofs. Roof tones and shading are illustrative. In Realistic, buildings and survey points share depth so that foreground walls hide the trees behind them. Engineering and Risk keep the survey visible over buildings. Plan retains footprints. Missing heights do not generate invented buildings. These meshes provide context only and do not affect picking, terrain, asset clearances or simulations.
+**Buildings** uses the Streets vector layer. In perspective from zoom 15, extrudable footprints with valid heights get terrain-anchored walls and flat roofs. Roof tones and shading are illustrative. Buildings always share the ground depth buffer so hills hide distant roofs. In Realistic with a basemap, the survey also uses that depth so foreground walls hide trees behind them. Engineering and Risk keep the survey visible over buildings. Plan retains footprints. Missing heights do not generate invented buildings. These meshes provide context only and do not affect picking, terrain, asset clearances or simulations.
 
 Settings survive satellite/map switches and workspace navigation. Roads and their lettering toggle independently. The regular map has no baked-in labels, so the same controls work on both surfaces. The physics experiment buttons are no longer exposed in the workspace toolbar; the isolated native physics module remains available in `scene/physics-test.ts`.
 

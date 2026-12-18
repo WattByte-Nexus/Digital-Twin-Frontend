@@ -74,7 +74,7 @@ describe("timeOfDaySky", () => {
     const night = timeOfDaySky(-30);
     const day = timeOfDaySky(60);
     assert.deepEqual(night.sky, [7, 17, 31]);
-    assert.deepEqual(day.sky, [136, 198, 252]);
+    assert.deepEqual(day.sky, [56, 144, 233]);
     assert.notDeepEqual(night.horizon, day.horizon);
   });
 

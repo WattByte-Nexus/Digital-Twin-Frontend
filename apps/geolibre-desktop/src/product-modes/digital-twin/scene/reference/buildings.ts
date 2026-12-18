@@ -8,8 +8,6 @@ import type { TwinLocalFrame } from "../camera";
 import type { ImageryTile } from "../imagery/types";
 import type { TerrainSurface } from "../terrain/terrain";
 import { referenceFeatureVisible, type ReferenceStyle } from "./paint";
-import { SURVEY_RENDERING_GROUP } from "../rendering-groups";
-import type { TwinVisualizationMode } from "../types";
 import type { ReferenceFeature } from "./vector-data";
 
 const extent = [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]];
@@ -121,18 +119,14 @@ export function createBuildingTile(scene: Scene, tile: ImageryTile, features: Re
     lastFrame = undefined;
   }
   return {
-    update(visible: boolean, frame: TwinLocalFrame, settings: ReferenceStyle["settings"], mode: TwinVisualizationMode = "realistic") {
+    update(visible: boolean, frame: TwinLocalFrame, settings: ReferenceStyle["settings"]) {
       if (!visible || !settings.buildings || !buildings.length || tile.z < 15) { dispose(); return; }
-      // In Realistic, a roof must occlude a tree behind it. Keep the survey
-      // legible above contextual buildings in the two analytical modes.
-      const group = mode === "realistic" ? SURVEY_RENDERING_GROUP : 0;
-      if (mesh) mesh.renderingGroupId = group;
+      // Buildings share the terrain depth buffer, including behind ridgelines.
       const revision = terrain?.revisionFor(tile);
       if (frame === lastFrame && revision === lastRevision) return;
       const geometry = createBuildingGeometry(buildings, tile, frame, settings, terrain);
       if (geometry) {
         mesh ??= new Mesh(`reference-buildings-${tile.key}`, scene);
-        mesh.renderingGroupId = group;
         mesh.material = material;
         mesh.isPickable = false;
         geometry.applyToMesh(mesh);

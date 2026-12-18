@@ -57,7 +57,7 @@ export function createReferenceLayer(scene: Scene, navigation: ReturnType<typeof
     const resource = createImageryTileResource(scene, navigation, tile, texture, terrain, style.satellite);
     const buildings = createBuildingTile(scene, tile, features, buildingMaterial, terrain);
     const updateBuildings = () => buildings.update(resource.isVisible() && navigation.camera.mode !== Camera.ORTHOGRAPHIC_CAMERA,
-      navigation.getFrame(), style.settings, style.visualizationMode);
+      navigation.getFrame(), style.settings);
     return {
       ...resource,
       setVisible(visible: boolean) {
