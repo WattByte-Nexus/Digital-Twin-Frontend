@@ -21,6 +21,7 @@ import { ScenarioIgnitionCoordinates } from "./ScenarioIgnitionCoordinates";
 import { type IgnitionPoint, type ScenarioRunRequest } from "../simulation-flow";
 
 interface ScenarioBuilderProps {
+  canPerform?: (regionId: string, action: string) => boolean;
   apiUrl: string;
   activeRegionId: string;
   initialRequest?: ScenarioRunRequest;
@@ -39,7 +40,7 @@ function pointId(): string {
   return `ignition-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, sceneControllerRef, sceneSlot, onClose, onDirtyChange, onRun, onSave, regions, theme }: ScenarioBuilderProps) {
+export function ScenarioBuilder({ canPerform = () => false, apiUrl, activeRegionId, initialRequest, sceneControllerRef, sceneSlot, onClose, onDirtyChange, onRun, onSave, regions, theme }: ScenarioBuilderProps) {
   const initialSynthetic = initialRequest?.mode === "synthetic" ? initialRequest : undefined;
   const [scenarioName, setScenarioName] = useState(initialSynthetic?.scenario ?? "");
   const [scenarioId, setScenarioId] = useState(initialSynthetic?.scenarioId);
@@ -400,13 +401,13 @@ export function ScenarioBuilder({ apiUrl, activeRegionId, initialRequest, sceneC
             {activeStep === "review" ? (
               <>
                 {mode === "synthetic" && !scenarioId && (
-                  <Button disabled={!canSave || isSubmitting} variant="outline" aria-label="Save scenario without running"
+                  <Button disabled={!canPerform(regionId, "scenarios:create") || !canSave || isSubmitting} variant="outline" aria-label="Save scenario without running"
                     onClick={() => { void handleSave(); }}>
                     <Save aria-hidden="true" />
                     {submission === "save" ? "Saving…" : "Save"}
                   </Button>
                 )}
-                <Button disabled={issues.length > 0 || isSubmitting} aria-label="Run simulation"
+                <Button disabled={!canPerform(regionId, "runs:submit") || issues.length > 0 || isSubmitting} aria-label="Run simulation"
                   onClick={() => { void handleRun(); }}>
                   <Flame aria-hidden="true" />
                   {submission === "run" ? "Submitting…" : <span>Run<span className="hidden @[22rem]/actions:inline"> simulation</span></span>}

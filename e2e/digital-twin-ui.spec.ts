@@ -1,5 +1,5 @@
 import { imageryTile, setImageryToken } from "./twin-raster-fixture";
-import { expect, test, type Page } from "./test";
+import { expect, test, type Page } from "@playwright/test";
 import fixtures from "../tests/fixtures/digital-twin-engine.api-fixtures.json";
 import { pointToTileFraction } from "@mapbox/tilebelt";
 import referenceFixture from "../tests/fixtures/twin-reference-tile.json";
@@ -19,8 +19,9 @@ async function installNativeEngine(page: Page, options: { denyAccess?: boolean; 
   let submitted = false;
   await page.route("**/api/digital-twin/access", route => route.fulfill(options.denyAccess ? { status: 403, json: {} } : { json: {
     subject_id: "test-operator", display_name: "Test operator", organization: { id: "test", name: "Test operations" },
-    roles: ["administrator"], capabilities: ["digital-twin", "administration"],
-    regions: [{ id: fixtures.region.region_id, name: fixtures.region.name }],
+    roles: ["TENANT_USER"], capabilities: ["digital-twin"],
+    account_id: "account-product", access_state: "active", plan: null, permissions: ["region:read", "scenarios:create", "runs:submit", "runs:cancel"],
+    regions: [{ id: fixtures.region.region_id, name: fixtures.region.name, actions: ["region:read", "scenarios:create", "runs:submit", "runs:cancel"] }],
     most_recently_used_region_id: fixtures.region.region_id, saved_start_location: "digital-twin",
   } }));
   await page.route("**/api/v1/**", async route => {
@@ -493,8 +494,8 @@ test("switching regions clears network geometry and ignores a late previous-regi
   const other = { ...fixtures.region, region_id: "empty-region", name: "Empty region" };
   await page.route("**/api/digital-twin/access", route => route.fulfill({ json: {
     subject_id: "test-operator", display_name: "Test operator", organization: { id: "test", name: "Test operations" },
-    roles: ["administrator"], capabilities: ["digital-twin", "administration"],
-    regions: [fixtures.region, other].map(region => ({ id: region.region_id, name: region.name })),
+    roles: ["TENANT_USER"], capabilities: ["digital-twin"], account_id: "account-product", access_state: "active", plan: null, permissions: ["region:read", "region:write", "assets:write", "surveys:submit"],
+    regions: [fixtures.region, other].map(region => ({ id: region.region_id, name: region.name, actions: ["region:read", "region:write", "assets:write", "surveys:submit"] })),
     most_recently_used_region_id: fixtures.region.region_id, saved_start_location: "digital-twin",
   } }));
   await page.route(/\/api\/v1\/regions(?:\?|$)/, route => route.fulfill({ json: { items: [fixtures.region, other], next_cursor: null } }));

@@ -321,7 +321,8 @@ export interface DigitalTwinMapWorkspaceProps {
   showWeather?: boolean;
   themeMode?: WorkspaceTheme;
   onNavigate?: (destination: DigitalTwinDestination, regionId: string, resourceId?: string) => void;
-  canManageData?: boolean;
+  canPerform?: (regionId: string, action: string) => boolean;
+  onOpenAccount?: () => void;
   onOpenDiagnostics?: () => void;
   onOpenExpertWorkspace?: () => void;
   onToggleTheme?: () => void;
@@ -342,7 +343,8 @@ export function DigitalTwinMapWorkspace({
   showWeather = true,
   themeMode = "light",
   onNavigate,
-  canManageData = false,
+  canPerform = () => false,
+  onOpenAccount,
   onOpenDiagnostics,
   onOpenExpertWorkspace,
   onToggleTheme,
@@ -981,6 +983,7 @@ export function DigitalTwinMapWorkspace({
   };
 
   const launchSimulation = async (request: ScenarioRunRequest, idempotencyKey: string) => {
+    if (!canPerform(request.regionId, "runs:submit")) throw new Error("Run submission is not available for this region.");
     const submission = await submitDigitalTwinRunRequest(digitalTwinApiUrl, request, {
       idempotencyKey,
     });
@@ -1405,8 +1408,9 @@ export function DigitalTwinMapWorkspace({
               organizationName={organizationName}
               sidebarTrigger={<SidebarTrigger />}
               themeMode={activeThemeMode}
+              onOpenAccount={onOpenAccount ? () => requestWorkspaceChange(onOpenAccount) : undefined}
               onOpenAdministration={
-                canManageData ? () => requestWorkspaceChange(() => setSection("data")) : undefined
+                canPerform(activeRegionId, "region:write") || canPerform(activeRegionId, "assets:write") || canPerform(activeRegionId, "surveys:submit") ? () => requestWorkspaceChange(() => setSection("data")) : undefined
               }
               onOpenDiagnostics={
                 onOpenDiagnostics ? () => requestWorkspaceChange(onOpenDiagnostics) : undefined
@@ -1552,7 +1556,7 @@ export function DigitalTwinMapWorkspace({
                 onRasterPrepared={openDataPreview}
                 apiUrl={digitalTwinApiUrl}
                 regions={regions}
-                canManage={canManageData}
+                canPerform={canPerform}
                 theme={activeThemeMode}
                 onClose={closeSection}
                 onRegionsChanged={refreshRunCatalog}
@@ -1565,9 +1569,11 @@ export function DigitalTwinMapWorkspace({
                 apiUrl={digitalTwinApiUrl}
                 theme={activeThemeMode}
                 onToggleTheme={toggleTheme}
-                viewMode={viewMode}
-                onViewModeChange={changeViewMode}
-                onOpenScenarios={() => navigateTo("scenarios")}
+                workspace={{
+                  viewMode,
+                  onViewModeChange: changeViewMode,
+                  onOpenScenarios: () => navigateTo("scenarios"),
+                }}
                 accountInitials={operator.initials}
                 accountName={operator.name}
                 onClose={closeSection}
@@ -1585,7 +1591,7 @@ export function DigitalTwinMapWorkspace({
                 initialQuery={assetSearch.query}
                 activeRegionId={activeRegionId}
                 onShowOnMap={showAssetOnMap}
-                canManage={canManageData}
+                canManage={canPerform(activeRegionId, "assets:write")}
                 apiUrl={digitalTwinApiUrl}
                 location={location}
                 onOpenAsset={(assetId, regionId) => commitNavigation("assets", assetId || undefined, regionId)}
@@ -1609,6 +1615,7 @@ export function DigitalTwinMapWorkspace({
                 sceneSlot={sceneHost}
                 onBuilderOpenChange={handleBuilderOpenChange}
                 onRun={launchSimulation}
+                canPerform={canPerform}
                 regions={regions}
                 theme={activeThemeMode}
               />
@@ -1621,7 +1628,7 @@ export function DigitalTwinMapWorkspace({
             >
               <RunsView
                 sceneReady={sceneController !== null}
-                canCancel={canManageData}
+                canCancelRun={(regionId) => canPerform(regionId, "runs:cancel")}
                 authorizedRegionIds={authorizedRegionIds}
                 apiUrl={digitalTwinApiUrl}
                 error={runCatalogError}
@@ -1630,6 +1637,7 @@ export function DigitalTwinMapWorkspace({
                 location={location}
                 sceneControllerRef={sceneControllerRef}
                 sceneSlot={sceneHost}
+                canCreateScenario={canPerform(activeRegionId, "scenarios:create")}
                 onCreateScenario={() => {
                   setScenarioCreationRequest((request) => request + 1);
                   navigateTo("scenarios");

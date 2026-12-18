@@ -73,6 +73,7 @@ export function requestForSavedScenario(
 }
 
 interface ScenariosViewProps {
+  canPerform?: (regionId: string, action: string) => boolean;
   apiUrl: string;
   activeRegionId: string;
   creationRequest: number;
@@ -85,7 +86,7 @@ interface ScenariosViewProps {
   theme: SurfaceTheme;
 }
 
-export function ScenariosView({
+export function ScenariosView({ canPerform = () => false,
   apiUrl,
   activeRegionId,
   creationRequest,
@@ -181,6 +182,7 @@ export function ScenariosView({
     request: Extract<ScenarioRunRequest, { mode: "synthetic" }>,
     idempotencyKey: string,
   ) => {
+    if (!canPerform(request.regionId, "scenarios:create")) throw new Error("Scenario creation is not available for this region.");
     const saved = await createDigitalTwinScenario(apiUrl, scenarioSubmission(request), {
       idempotencyKey: `scenario-${idempotencyKey}`,
     });
@@ -192,6 +194,7 @@ export function ScenariosView({
   if (builderOpen)
     return (
       <ScenarioBuilder
+        canPerform={canPerform}
         apiUrl={apiUrl}
         activeRegionId={regionId}
         initialRequest={initialRequest}
@@ -219,7 +222,7 @@ export function ScenariosView({
   const refresh = () => setRevision((current) => current + 1);
   const createButton = (
     <Button
-      disabled={loading}
+      disabled={loading || !canPerform(activeRegionId, "scenarios:create")}
       onClick={() => {
         setInitialRequest(undefined);
         setBuilderOpen(true);
@@ -325,7 +328,7 @@ export function ScenariosView({
                             <Button
                               className="h-auto p-0 text-left font-semibold"
                               variant="link"
-                              disabled={loading}
+                              disabled={loading || !canPerform(scenario.region_id, "runs:submit")}
                               onClick={() => {
                                 void openScenario(scenario.scenario_id, false);
                               }}
@@ -367,6 +370,7 @@ export function ScenariosView({
                                 )} surface-glass-overlay min-w-[var(--radix-dropdown-menu-trigger-width)]`}
                               >
                                 <DropdownMenuItem
+                                  disabled={!canPerform(scenario.region_id, "runs:submit")}
                                   onSelect={() => {
                                     void openScenario(scenario.scenario_id, false);
                                   }}
@@ -375,6 +379,7 @@ export function ScenariosView({
                                   Run saved scenario
                                 </DropdownMenuItem>
                                 <DropdownMenuItem
+                                  disabled={!canPerform(scenario.region_id, "scenarios:create")}
                                   onSelect={() => {
                                     void openScenario(scenario.scenario_id, true);
                                   }}

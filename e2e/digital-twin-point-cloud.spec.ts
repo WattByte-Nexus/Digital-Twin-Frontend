@@ -1,5 +1,5 @@
 import { imageryTile, setImageryToken } from "./twin-raster-fixture";
-import { expect, test, type Page } from "./test";
+import { expect, test, type Page } from "@playwright/test";
 import fixtures from "../tests/fixtures/digital-twin-engine.api-fixtures.json";
 import networkAssets from "../tests/fixtures/twin-network-assets.json";
 
@@ -57,8 +57,8 @@ async function installSurvey(page: Page, options: { failTiles?: boolean; withAss
   await page.route("https://s3.amazonaws.com/elevation-tiles-prod/**", route => route.fulfill({ status: 404 }));
   await page.route("**/api/digital-twin/access", route => route.fulfill({ json: {
     subject_id: "survey-operator", display_name: "Survey operator", organization: { id: "test", name: "Test operations" },
-    roles: ["administrator"], capabilities: ["digital-twin", "administration"],
-    regions: [{ id: "golden-co", name: "Golden" }], most_recently_used_region_id: "golden-co", saved_start_location: "digital-twin",
+    roles: ["TENANT_USER"], capabilities: ["digital-twin"], account_id: "account-product", access_state: "active", plan: null, permissions: ["region:read", "region:write", "assets:write", "surveys:submit"],
+    regions: [{ id: "golden-co", name: "Golden", actions: ["region:read", "region:write", "assets:write", "surveys:submit"] }], most_recently_used_region_id: "golden-co", saved_start_location: "digital-twin",
   } }));
   const descriptor = {
     dataset_id: "golden-lidar", region_id: "golden-co", name: "Golden recipe12 fixture", status: "ready", format: "3d-tiles-point-cloud",
@@ -456,8 +456,8 @@ test("Data opens a different region’s survey in Live and ends the preview loca
   const other = { ...fixtures.region, region_id: "other", name: "Other region" };
   await page.route("**/api/digital-twin/access", route => route.fulfill({ json: {
     subject_id: "survey-operator", display_name: "Survey operator", organization: { id: "test", name: "Test operations" },
-    roles: ["administrator"], capabilities: ["digital-twin", "administration"],
-    regions: [{ id: "golden-co", name: "Golden" }, { id: "other", name: other.name }],
+    roles: ["TENANT_USER"], capabilities: ["digital-twin"], account_id: "account-product", access_state: "active", plan: null, permissions: ["region:read", "region:write", "assets:write", "surveys:submit"],
+    regions: [{ id: "golden-co", name: "Golden", actions: ["region:read", "region:write", "assets:write", "surveys:submit"] }, { id: "other", name: other.name, actions: ["region:read", "region:write", "assets:write", "surveys:submit"] }],
     most_recently_used_region_id: "other", saved_start_location: "digital-twin",
   } }));
   await page.route(/\/api\/v1\/regions(?:\?|$)/, route => route.fulfill({ json: { items: [fixtures.region, other], next_cursor: null } }));
@@ -844,8 +844,8 @@ test("region changes dispose survey points and retain the native canvas", async 
   const other = { ...fixtures.region, region_id: "empty-region", name: "Empty region" };
   await page.route("**/api/digital-twin/access", route => route.fulfill({ json: {
     subject_id: "survey-operator", display_name: "Survey operator", organization: { id: "test", name: "Test operations" },
-    roles: ["administrator"], capabilities: ["digital-twin", "administration"],
-    regions: [fixtures.region, other].map(region => ({ id: region.region_id, name: region.name })),
+    roles: ["TENANT_USER"], capabilities: ["digital-twin"], account_id: "account-product", access_state: "active", plan: null, permissions: ["region:read", "region:write", "assets:write", "surveys:submit"],
+    regions: [fixtures.region, other].map(region => ({ id: region.region_id, name: region.name, actions: ["region:read", "region:write", "assets:write", "surveys:submit"] })),
     most_recently_used_region_id: "golden-co", saved_start_location: "digital-twin",
   } }));
   await page.route(/\/api\/v1\/regions(?:\?|$)/, route => route.fulfill({ json: { items: [fixtures.region, other], next_cursor: null } }));

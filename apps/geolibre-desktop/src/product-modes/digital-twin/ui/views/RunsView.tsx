@@ -76,7 +76,8 @@ interface RunsViewProps {
   regions: DigitalTwinRegionRecord[];
   runs: DigitalTwinRunRecord[];
   theme: SurfaceTheme;
-  canCancel?: boolean;
+  canCancelRun?: (regionId: string) => boolean;
+  canCreateScenario?: boolean;
   authorizedRegionIds?: readonly string[];
   lastSuccessAt: Date | null;
 }
@@ -139,7 +140,8 @@ export function RunsView({
   regions,
   runs,
   theme,
-  canCancel = false,
+  canCancelRun = () => false,
+  canCreateScenario = false,
   authorizedRegionIds,
   lastSuccessAt,
 }: RunsViewProps) {
@@ -241,7 +243,7 @@ export function RunsView({
     return (
       <RunDetailView
         apiUrl={apiUrl}
-        canCancel={canCancel}
+        canCancel={canCancelRun(selectedRun.regionId)}
         key={selectedRun.id}
         sceneControllerRef={sceneControllerRef}
         sceneSlot={sceneSlot}
@@ -302,7 +304,7 @@ export function RunsView({
   const initialLoad = !lastSuccessAt && !error && !runs.length;
   const firstRun = !initialLoad && !error && !runs.length && !activeFilterCount && !filters.query.trim();
   const createButton = (
-    <Button onClick={onCreateScenario}>
+    <Button disabled={!canCreateScenario} onClick={onCreateScenario}>
       <Plus aria-hidden="true" /> New simulation
     </Button>
   );
