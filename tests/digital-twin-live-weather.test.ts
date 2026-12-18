@@ -8,24 +8,16 @@ describe("Digital Twin live weather", () => {
     const weather = await fetchDigitalTwinLiveWeather(
       "http://127.0.0.1:8000",
       "boulder/co",
+      {
+        datasetId: "weather:boulder/co:2026-08-12T18:00:00Z",
+        observedAt: "2026-08-12T18:00:00Z",
+        bounds: { west: -106, south: 39, east: -104, north: 41 },
+      },
       { longitude: -105.27, latitude: 40.02 },
       {
         fetchImpl: (async (input: string | URL | Request) => {
           const url = String(input);
           calls.push(url);
-          if (url.includes("/weather-datasets?")) {
-            return Response.json({
-              next_cursor: null,
-              items: [
-                {
-                  dataset_id: "weather:boulder/co:2026-08-12T18:00:00Z",
-                  version: "2026-08-12T18:00:00Z",
-                  bounds: { west: -106, south: 39, east: -104, north: 41 },
-                  ready: true,
-                },
-              ],
-            });
-          }
           if (url.endsWith("/map-layers")) {
             return Response.json({
               next_cursor: null,
@@ -165,7 +157,7 @@ describe("Digital Twin live weather", () => {
       windDirectionDegrees: 90,
       windSpeedMph: 22.369362920544,
     });
-    assert.equal(calls.length, 7);
+    assert.equal(calls.length, 6);
     assert.ok(
       calls.some((call) =>
         /weather%3Aboulder%2Fco%3A2026-08-12T18%3A00%3A00Z/.test(call)
@@ -184,23 +176,15 @@ describe("Digital Twin live weather", () => {
     const weather = await fetchDigitalTwinLiveWeather(
       "http://127.0.0.1:8000",
       "boulder",
+      {
+        datasetId: "weather:boulder:2026-08-12T18:00:00Z",
+        observedAt: "2026-08-12T18:00:00Z",
+        bounds: { west: -106, south: 39, east: -104, north: 41 },
+      },
       { longitude: -105.27, latitude: 40.02 },
       {
         fetchImpl: (async (input: string | URL | Request) => {
           const url = new URL(String(input));
-          if (url.pathname.endsWith("/weather-datasets")) {
-            return Response.json({
-              next_cursor: null,
-              items: [
-                {
-                  dataset_id: "weather:boulder:2026-08-12T18:00:00Z",
-                  version: "2026-08-12T18:00:00Z",
-                  bounds: { west: -106, south: 39, east: -104, north: 41 },
-                  ready: true,
-                },
-              ],
-            });
-          }
           if (url.pathname.endsWith("/map-layers")) {
             return Response.json({
               next_cursor: null,

@@ -1251,3 +1251,27 @@ test("monitoring opens live weather details", async ({ page }) => {
   await page.getByRole("menuitem", { name: "Weather details" }).click();
   await expect(page.getByRole("button", { name: "Close weather settings" })).toBeVisible();
 });
+
+test("live weather uses one catalog lookup without waiting for older history", async ({ page }) => {
+  await installNativeEngine(page);
+  const observation = {
+    ...fixtures.weather_page.items[0],
+    version: new Date(Date.now() - 60_000).toISOString(),
+    fresh_until: new Date(Date.now() + 600_000).toISOString(),
+  };
+  const requests: string[] = [];
+  await page.route("**/weather-datasets?*", async (route) => {
+    const url = new URL(route.request().url());
+    requests.push(url.search);
+    if (url.searchParams.has("cursor")) return route.fulfill({ status: 503 });
+    await route.fulfill({ json: { items: [observation], next_cursor: "older" } });
+  });
+  await page.goto(`/regions/${fixtures.region.region_id}/live`);
+  await expect(page.getByRole("button", { name: /^Monitoring status: Current\. Weather data loaded/ })).toBeVisible();
+  await page.getByRole("button", { name: /^Monitoring status:/ }).click();
+  await page.getByRole("menuitem", { name: "Weather details" }).click();
+  const layers = page.waitForRequest("**/weather-datasets/" + observation.dataset_id + "/map-layers");
+  await page.getByText("Set live", { exact: true }).click();
+  await layers;
+  expect(requests).toHaveLength(1);
+});

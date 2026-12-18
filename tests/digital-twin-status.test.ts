@@ -5,8 +5,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { tsImport } from "tsx/esm/api";
 import {
   checkDigitalTwinEngineHealth,
-  digitalTwinWeatherFreshness,
-  fetchDigitalTwinWeatherDatasets,
+  selectDigitalTwinWeather,
+  fetchLatestDigitalTwinWeather,
   type DigitalTwinWeatherDataset,
 } from "../apps/geolibre-desktop/src/lib/digital-twin-status";
 
@@ -61,31 +61,28 @@ describe("Digital Twin monitoring status", () => {
     assert.equal(health, "degraded");
   });
 
-  it("loads the selected region's weather datasets", async () => {
+  it("skips future, forecast and pending pages, then stops before older history", async () => {
     const calls: string[] = [];
-    const datasets = await fetchDigitalTwinWeatherDatasets(
-      "http://127.0.0.1:8000",
-      "boulder/co",
-      {
-        fetchImpl: (async (input: string | URL | Request) => {
-          calls.push(String(input));
-          return Response.json({
-            items: [
-              { dataset_id: "weather:boulder:latest", ready: true, ...timestamps },
-              { dataset_id: "weather:boulder:staging", ready: false, ...timestamps },
-            ],
-            next_cursor: null,
-          });
-        }) as typeof fetch,
+    const ready = { dataset_id: "weather:boulder:latest", ready: true, ...timestamps };
+    const result = await fetchLatestDigitalTwinWeather("http://127.0.0.1:8000", "boulder/co", {
+      nowMs: Date.parse("2026-09-18T03:00:00Z"),
+      fetchImpl: async (input) => {
+        calls.push(String(input));
+        return Response.json(calls.length === 1 ? {
+          items: [
+            { ...ready, version: "2026-09-18T03:20:00Z" },
+            { ...ready, source_kind: "forecast" },
+            { ...ready, ready: false },
+          ],
+          next_cursor: "next/page",
+        } : { items: [ready], next_cursor: "older" });
       },
-    );
-
-    assert.deepEqual(datasets, [
-      { datasetId: "weather:boulder:latest", ready: true, observedAt: timestamps.version, freshUntil: timestamps.fresh_until, sourceKind: "observation" },
-      { datasetId: "weather:boulder:staging", ready: false, observedAt: timestamps.version, freshUntil: timestamps.fresh_until, sourceKind: "observation" },
-    ]);
+    });
+    assert.equal(result.dataset?.datasetId, ready.dataset_id);
+    assert.deepEqual(result.freshness, { observedAt: ready.version, status: "current" });
     assert.deepEqual(calls, [
-      "http://127.0.0.1:8000/api/v1/regions/boulder%2Fco/weather-datasets?limit=100",
+      "http://127.0.0.1:8000/api/v1/regions/boulder%2Fco/weather-datasets?limit=5",
+      "http://127.0.0.1:8000/api/v1/regions/boulder%2Fco/weather-datasets?limit=5&cursor=next%2Fpage",
     ]);
   });
 
@@ -98,10 +95,10 @@ describe("Digital Twin monitoring status", () => {
   };
 
   it("expires ready weather at the Engine-configured time without losing its timestamp", () => {
-    assert.deepEqual(digitalTwinWeatherFreshness([observation], Date.parse("2026-09-18T03:00:00Z")), {
+    assert.deepEqual(selectDigitalTwinWeather([observation], Date.parse("2026-09-18T03:00:00Z")).freshness, {
       status: "current", observedAt: observation.observedAt,
     });
-    assert.deepEqual(digitalTwinWeatherFreshness([observation], Date.parse("2026-09-18T03:40:01Z")), {
+    assert.deepEqual(selectDigitalTwinWeather([observation], Date.parse("2026-09-18T03:40:01Z")).freshness, {
       status: "stale", observedAt: observation.observedAt,
     });
   });
@@ -113,7 +110,7 @@ describe("Digital Twin monitoring status", () => {
       [{ ...observation, sourceKind: "forecast" as const }],
       [{ ...observation, observedAt: "2026-09-18T04:00:00Z" }],
     ]) {
-      assert.deepEqual(digitalTwinWeatherFreshness(datasets, Date.parse("2026-09-18T03:00:00Z")), {
+      assert.deepEqual(selectDigitalTwinWeather(datasets, Date.parse("2026-09-18T03:00:00Z")).freshness, {
         status: "missing", observedAt: null,
       });
     }
@@ -124,13 +121,13 @@ describe("Digital Twin monitoring status", () => {
       { ...observation, observedAt: "2026-09-18T01:00:00Z", freshUntil: "2026-09-18T02:00:00Z" },
       { ...observation, sourceKind: "analysis" as const },
     ];
-    assert.equal(digitalTwinWeatherFreshness(datasets, Date.parse("2026-09-18T03:00:00Z")).status, "current");
+    assert.equal(selectDigitalTwinWeather(datasets, Date.parse("2026-09-18T03:00:00Z")).freshness.status, "current");
     assert.equal(datasets[0].observedAt, "2026-09-18T01:00:00Z");
   });
 
   it("rejects malformed or absent freshness metadata", async () => {
     for (const metadata of [{}, { ...timestamps, fresh_until: "invalid" }, { ...timestamps, fresh_until: timestamps.version }]) {
-      await assert.rejects(fetchDigitalTwinWeatherDatasets("http://127.0.0.1:8000", "golden-co", {
+      await assert.rejects(fetchLatestDigitalTwinWeather("http://127.0.0.1:8000", "golden-co", {
         fetchImpl: (async () => Response.json({ items: [{ dataset_id: "weather:golden", ready: true, ...metadata }], next_cursor: null })) as typeof fetch,
       }), /invalid freshness metadata/);
     }

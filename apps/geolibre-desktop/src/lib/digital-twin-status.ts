@@ -1,9 +1,9 @@
 import {
-  fetchDigitalTwinPages,
   requestDigitalTwinJson,
   normalizeDigitalTwinApiUrl,
   resolveDigitalTwinApiUrl,
 } from "./digital-twin-api";
+import { fetchDigitalTwinWeatherPage } from "./digital-twin-scenarios";
 
 type FetchLike = typeof fetch;
 
@@ -11,6 +11,7 @@ export type DigitalTwinEngineHealth = "ready" | "degraded" | "offline";
 
 export interface DigitalTwinWeatherDataset {
   datasetId: string;
+  bounds?: { west: number; south: number; east: number; north: number };
   ready: boolean;
   observedAt: string;
   freshUntil: string;
@@ -28,18 +29,21 @@ export interface DigitalTwinWeatherFreshness {
  * @param nowMs Current UTC time in milliseconds, injectable for deterministic checks.
  * @returns Missing for no usable observations, otherwise current or stale with its time.
  */
-export function digitalTwinWeatherFreshness(
+export function selectDigitalTwinWeather(
   datasets: readonly DigitalTwinWeatherDataset[],
   nowMs = Date.now(),
-): DigitalTwinWeatherFreshness {
-  const latest = datasets
-    .filter((dataset) => dataset.ready && dataset.sourceKind !== "forecast" &&
-      Date.parse(dataset.observedAt) <= nowMs)
+): { dataset: DigitalTwinWeatherDataset | null; freshness: DigitalTwinWeatherFreshness } {
+  const dataset = datasets
+    .filter((entry) => entry.ready && entry.sourceKind !== "forecast" &&
+      Date.parse(entry.observedAt) <= nowMs)
     .sort((a, b) => Date.parse(b.observedAt) - Date.parse(a.observedAt))[0];
-  if (!latest) return { status: "missing", observedAt: null };
+  if (!dataset) return { dataset: null, freshness: { status: "missing", observedAt: null } };
   return {
-    status: nowMs <= Date.parse(latest.freshUntil) ? "current" : "stale",
-    observedAt: latest.observedAt,
+    dataset,
+    freshness: {
+      status: nowMs <= Date.parse(dataset.freshUntil) ? "current" : "stale",
+      observedAt: dataset.observedAt,
+    },
   };
 }
 
@@ -98,38 +102,48 @@ export async function checkDigitalTwinEngineHealth(
   return ready ? "ready" : "degraded";
 }
 
-/** Load the selected region's exact weather catalog for the map workspace. */
-export async function fetchDigitalTwinWeatherDatasets(
+/** Stop at the first usable page of the Engine's newest-first catalog. */
+export async function fetchLatestDigitalTwinWeather(
   value: string,
   regionId: string,
-  options: { fetchImpl?: FetchLike; signal?: AbortSignal } = {},
-): Promise<DigitalTwinWeatherDataset[]> {
+  options: { fetchImpl?: FetchLike; signal?: AbortSignal; nowMs?: number } = {},
+) {
   const apiUrl = normalizeDigitalTwinApiUrl(value);
   const normalizedRegionId = regionId.trim();
   if (!normalizedRegionId) throw new Error("A region ID is required.");
-  const items = await fetchDigitalTwinPages<unknown>(apiUrl,
-    `/api/v1/regions/${encodeURIComponent(normalizedRegionId)}/weather-datasets`, options);
-  return items.map((item, index) => {
-    if (!isRecord(item) || typeof item.dataset_id !== "string" || !item.dataset_id.trim()) {
-      throw new Error(`Weather dataset ${index + 1} is invalid.`);
-    }
-    if (typeof item.ready !== "boolean") {
-      throw new Error(`Weather dataset ${index + 1} is missing its ready state.`);
-    }
-    if (
-      typeof item.version !== "string" || !Number.isFinite(Date.parse(item.version)) ||
-      typeof item.fresh_until !== "string" || !Number.isFinite(Date.parse(item.fresh_until)) ||
-      Date.parse(item.fresh_until) <= Date.parse(item.version) ||
-      !["observation", "analysis", "forecast"].includes(String(item.source_kind))
-    ) {
-      throw new Error(`Weather dataset ${index + 1} has invalid freshness metadata.`);
-    }
-    return {
-      datasetId: item.dataset_id,
-      ready: item.ready,
-      observedAt: item.version,
-      freshUntil: item.fresh_until,
-      sourceKind: item.source_kind as DigitalTwinWeatherDataset["sourceKind"],
-    };
-  });
+  const { nowMs = Date.now(), ...request } = options;
+  const cursors = new Set<string>();
+  let cursor: string | null = null;
+  while (true) {
+    const page = await fetchDigitalTwinWeatherPage(apiUrl, normalizedRegionId, cursor, request, 5);
+    const datasets = page.items.map((item, index) => {
+      if (!isRecord(item) || typeof item.dataset_id !== "string" || !item.dataset_id.trim()) {
+        throw new Error(`Weather dataset ${index + 1} is invalid.`);
+      }
+      if (typeof item.ready !== "boolean") {
+        throw new Error(`Weather dataset ${index + 1} is missing its ready state.`);
+      }
+      if (
+        typeof item.version !== "string" || !Number.isFinite(Date.parse(item.version)) ||
+        typeof item.fresh_until !== "string" || !Number.isFinite(Date.parse(item.fresh_until)) ||
+        Date.parse(item.fresh_until) <= Date.parse(item.version) ||
+        !["observation", "analysis", "forecast"].includes(String(item.source_kind))
+      ) {
+        throw new Error(`Weather dataset ${index + 1} has invalid freshness metadata.`);
+      }
+      return {
+        datasetId: item.dataset_id,
+        ready: item.ready,
+        bounds: item.bounds,
+        observedAt: item.version,
+        freshUntil: item.fresh_until,
+        sourceKind: item.source_kind,
+      };
+    });
+    const result = selectDigitalTwinWeather(datasets, nowMs);
+    if (result.dataset || !page.next_cursor) return result;
+    cursor = page.next_cursor;
+    if (cursors.has(cursor)) throw new Error("Repeated weather page cursor.");
+    cursors.add(cursor);
+  }
 }
