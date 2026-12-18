@@ -6,6 +6,10 @@ import { DataPreviewLegend } from "./data/DataPreviewLegend";
 import { LivePhysicsPopover } from "./LivePhysicsPopover";
 import {
   Button,
+  ButtonGroup,
+  MapToolButton,
+  Separator,
+  TooltipProvider,
   toast,
   DigitalTwinReferenceControls,
   DEFAULT_DIGITAL_TWIN_REFERENCE_SETTINGS,
@@ -46,6 +50,7 @@ import {
   Minus,
   Moon,
   Mountain,
+  Navigation2,
   Plus,
   Radio,
   Sun,
@@ -130,56 +135,57 @@ type LiveWeatherLoadState =
     }
   | { status: "error"; error: Error };
 
-const FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME =
-  "size-11 surface-glass-overlay text-foreground motion-safe:active:scale-[0.97]";
-const FLOATING_SCENE_ACTION_BUTTON_SIZE = { width: 44, height: 44 };
+const WEATHER_LAUNCHER_SIZE = { width: 44, height: 44 };
+
+function NorthPointer({ viewport }: { viewport: TwinViewport }) {
+  const pointer = useRef<SVGSVGElement>(null);
+  useEffect(() => {
+    const icon = pointer.current;
+    if (!icon) return;
+    const update = () => {
+      icon.style.transform = `rotate(${viewport.pose().alpha + Math.PI / 2}rad)`;
+    };
+    update();
+    return viewport.overlay.subscribe(update);
+  }, [viewport]);
+  return <Navigation2 ref={pointer} aria-hidden="true" className="fill-current" />;
+}
 
 function SceneCameraControls({
   controller,
+  theme,
   viewMode,
   onViewModeChange,
 }: {
   controller: TwinSceneController | null;
+  theme: WorkspaceTheme;
   viewMode: "3d" | "plan";
   onViewModeChange: (mode: "3d" | "plan") => void;
 }) {
   return (
-    <div className="flex items-center gap-1" role="group" aria-label="Scene camera controls">
-      <Button
-        size="sm"
-        variant={viewMode === "3d" ? "secondary" : "ghost"}
-        aria-pressed={viewMode === "3d"}
-        aria-label="3D view"
-        disabled={!controller}
-        onClick={() => onViewModeChange("3d")}
-        className="min-h-11 min-w-11 motion-safe:active:scale-[0.97]"
-      >
-        <Mountain aria-hidden="true" className="size-4" /> 3D
-      </Button>
-      <Button
-        size="sm"
-        variant={viewMode === "plan" ? "secondary" : "ghost"}
-        aria-pressed={viewMode === "plan"}
-        aria-label="Plan view"
-        disabled={!controller}
-        onClick={() => onViewModeChange("plan")}
-        className="min-h-11 min-w-11 motion-safe:active:scale-[0.97]"
-      >
-        <MapIcon aria-hidden="true" className="size-4" /> Plan
-      </Button>
-      <Button
-        size="icon"
-        variant="ghost"
-        aria-label="Reset north"
-        title="Reset north"
-        disabled={!controller}
-        onClick={() => controller?.resetNorth()}
-        className="size-11 motion-safe:active:scale-[0.97]"
-      >
-        <Compass aria-hidden="true" className="size-4" />
-      </Button>
-    </div>
+    <ButtonGroup aria-label="Scene camera controls" className="rounded-lg bg-muted">
+      {(["3d", "plan"] as const).map(mode => {
+        const label = mode === "3d" ? "3D" : "Plan";
+        return (
+          <MapToolButton
+            key={mode}
+            theme={theme}
+            aria-label={`${label} view`}
+            aria-pressed={viewMode === mode}
+            disabled={!controller}
+            onClick={() => onViewModeChange(mode)}
+            className="w-11 text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-sm aria-pressed:ring-1 aria-pressed:ring-inset aria-pressed:ring-border"
+          >
+            {label}
+          </MapToolButton>
+        );
+      })}
+    </ButtonGroup>
   );
+}
+
+function MapToolbarSeparator() {
+  return <Separator orientation="vertical" className="hidden h-5 bg-separator @[24rem]/mapbar:block @[42rem]/mapbar:mx-1" />;
 }
 
 function seasonForMonth(month: number): string {
@@ -1066,7 +1072,7 @@ export function DigitalTwinMapWorkspace({
 
   const sceneWorld = (
     <div
-      className="relative min-h-0 flex-1 overflow-hidden bg-background"
+      className="@container/scene relative min-h-0 flex-1 overflow-hidden bg-background"
       ref={setScenePanelContainer}
     >
       <TwinScene
@@ -1121,19 +1127,40 @@ export function DigitalTwinMapWorkspace({
       />
       {focused && <Button className="surface-glass absolute top-4 right-4 z-10 h-11" variant="secondary"
         onClick={() => setFocusMode(false)}>Exit focus · Esc</Button>}
-      {interactionEnabled && !focused && widgets.visible("camera") && sceneController && !sceneError &&
-        <TwinViews key={viewsKey} viewport={sceneController} storageKey={viewsKey} theme={activeThemeMode}
-          onMode={changeViewMode} onFocus={() => { setWeatherOpen(false); setFocusMode(true); }}
-          attribution={[...(basemap !== "none" && imagerySource ? [...imagerySource.attribution,
-            ...(terrainEnabled ? TERRAIN_SOURCE.attribution : [])].map(credit => credit.label) : []),
-            ...(surveyVisibility.pointCloud && survey.dataset ? [survey.dataset.attribution] : [])].join("  ·  ")} />}
       {!focused && widgets.visible("gap") && measurement && sceneController && <TwinGapLabel overlay={sceneController.overlay} measurement={measurement} />}
-      <div className="pointer-events-none absolute inset-x-4 bottom-2 z-10 flex flex-wrap items-end gap-2">
-        {!focused && interactionEnabled && widgets.visible("key") && (survey.loading || survey.dataset || networkAssets.length > 0) ? (
-          <TwinSceneKey visualizationMode={mode} visibility={surveyVisibility} scanStatus={scanStatus} loading={scanLoading} hoveredAsset={hoveredAsset}
-            onFullExtent={survey.dataset && surveyCenter ? focusSurvey : undefined}
-            isolated={isolated} onToggleIsolation={survey.dataset && !raster && surveyVisibility.pointCloud
-              ? () => setIsolated(value => !value) : undefined} />
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 flex flex-col items-end">
+        <div className="flex w-full flex-wrap-reverse items-end justify-between gap-2 px-4 pb-4">
+          {!focused && interactionEnabled && widgets.visible("key") && (survey.loading || survey.dataset || networkAssets.length > 0) ? (
+            <TwinSceneKey visualizationMode={mode} visibility={surveyVisibility} scanStatus={scanStatus} loading={scanLoading} hoveredAsset={hoveredAsset}
+              onFullExtent={survey.dataset && surveyCenter ? focusSurvey : undefined}
+              isolated={isolated} onToggleIsolation={survey.dataset && !raster && surveyVisibility.pointCloud
+                ? () => setIsolated(value => !value) : undefined} />
+          ) : null}
+          {showLiveSceneChrome && !focused && sceneController && !sceneError && (
+            <div className="pointer-events-auto ms-auto flex max-w-full flex-wrap items-center justify-end gap-2 empty:hidden @[46rem]/scene:flex-col @[46rem]/scene:items-end">
+              {interactionEnabled && widgets.visible("physics") && powerLines.length > 0 && (
+                <LivePhysicsPopover
+                  lines={powerLines}
+                  weatherVersion={weatherData.status === "ready" ? weatherData.freshness.observedAt : null}
+                  theme={activeThemeMode}
+                  onOpenAsset={assetId => navigateTo("assets", assetId)}
+                />
+              )}
+              {(!interactionEnabled || widgets.visible("monitor")) && <DigitalTwinMonitoringStatus
+                className="rounded-lg [&_[data-slot=badge]]:rounded-lg @max-[46rem]/scene:[&_[data-slot=badge]>span:last-child]:hidden"
+                detail={monitoringStatus.detail}
+                observedAt={monitoringStatus.observedAt}
+                onOpenWeather={showWeather && interactionEnabled && widgets.visible("weather") ? () => setWeatherOpen(true) : undefined}
+                onOpenDiagnostics={onOpenDiagnostics ? () => requestWorkspaceChange(onOpenDiagnostics) : undefined}
+                label={monitoringStatus.label}
+                themeMode={activeThemeMode}
+                tone={monitoringStatus.tone}
+              />}
+            </div>
+          )}
+        </div>
+        {imagerySource && basemap !== "none" ? (
+          <TwinImageryAttribution source={imagerySource} terrainEnabled={terrainEnabled} />
         ) : null}
       </div>
       {!focused && interactionEnabled && layer ? (
@@ -1149,7 +1176,7 @@ export function DigitalTwinMapWorkspace({
       ) : null}
 
       {showLiveSceneChrome && !focused && sceneController && !sceneError ? (
-        <>
+        <TooltipProvider delayDuration={300}>
           {widgets.visible("risk") && riskReview && baselineReview && (
             <div className="absolute left-1/2 top-4 z-10 -translate-x-1/2">
               <TwinRiskReview review={riskReview} before={baselineReview.spans.length}
@@ -1162,50 +1189,36 @@ export function DigitalTwinMapWorkspace({
                 }} />
             </div>
           )}
-          {(!interactionEnabled || widgets.visible("zoom")) && <div className="absolute left-4 top-4 z-10 flex flex-col gap-2">
-            <Button
-              type="button"
-              variant="secondary"
-              size="icon"
-              className={FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME}
-              aria-label="Zoom in"
-              title="Zoom in"
-              onClick={zoomIn}
-            >
-              <Plus aria-hidden="true" className="size-4" strokeWidth={2.5} />
-            </Button>
-            <Button
-              type="button"
-              variant="secondary"
-              size="icon"
-              className={FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME}
-              aria-label="Zoom out"
-              title="Zoom out"
-              onClick={zoomOut}
-            >
-              <Minus aria-hidden="true" className="size-4" strokeWidth={2.5} />
-            </Button>
-          </div>}
-          <div className={`absolute bottom-16 right-4 z-10 flex flex-col items-end gap-2 ${riskReview ? "max-sm:inset-x-16 max-sm:top-16 max-sm:bottom-auto" : selectedObject || survey.dataset ? "max-sm:inset-x-16 max-sm:top-4 max-sm:bottom-auto" : ""}`}>
-            {interactionEnabled && widgets.visible("physics") && powerLines.length > 0 && (
-              <LivePhysicsPopover
-                lines={powerLines}
-                weatherVersion={weatherData.status === "ready" ? weatherData.freshness.observedAt : null}
-                theme={activeThemeMode}
-                onOpenAsset={assetId => navigateTo("assets", assetId)}
-              />
+          <ButtonGroup orientation="vertical" aria-label="Map navigation"
+            className="surface-glass-overlay absolute left-4 top-4 z-10 divide-y divide-separator rounded-lg empty:hidden">
+            {(!interactionEnabled || widgets.visible("compass")) && (
+              <MapToolButton theme={activeThemeMode} side="right" className="size-11" aria-label="Reset north"
+                onClick={() => sceneController.resetNorth()}>
+                <NorthPointer viewport={sceneController} />
+              </MapToolButton>
             )}
-            {(!interactionEnabled || widgets.visible("monitor")) && <DigitalTwinMonitoringStatus
-              className={selectedObject || survey.dataset ? "max-sm:[&_[data-slot=badge]>span:last-child]:hidden" : undefined}
-              detail={monitoringStatus.detail}
-              observedAt={monitoringStatus.observedAt}
-              onOpenWeather={showWeather && interactionEnabled && widgets.visible("weather") ? () => setWeatherOpen(true) : undefined}
-              onOpenDiagnostics={onOpenDiagnostics ? () => requestWorkspaceChange(onOpenDiagnostics) : undefined}
-              label={monitoringStatus.label}
-              themeMode={activeThemeMode}
-              tone={monitoringStatus.tone}
-            />}
-          </div>
+            {(!interactionEnabled || widgets.visible("zoom")) && (
+              <>
+                <MapToolButton theme={activeThemeMode} side="right" className="size-11" aria-label="Zoom in" onClick={zoomIn}>
+                  <Plus aria-hidden="true" />
+                </MapToolButton>
+                <MapToolButton theme={activeThemeMode} side="right" className="size-11" aria-label="Zoom out" onClick={zoomOut}>
+                  <Minus aria-hidden="true" />
+                </MapToolButton>
+              </>
+            )}
+            {(!interactionEnabled || widgets.visible("extent")) && (
+              <MapToolButton theme={activeThemeMode} side="right" className="size-11" aria-label={frameViewLabel} onClick={frameView}>
+                <Maximize aria-hidden="true" />
+              </MapToolButton>
+            )}
+            {interactionEnabled && widgets.visible("camera") &&
+              <TwinViews key={viewsKey} viewport={sceneController} storageKey={viewsKey} theme={activeThemeMode}
+                onMode={changeViewMode} onFocus={() => { setWeatherOpen(false); setFocusMode(true); }}
+                attribution={[...(basemap !== "none" && imagerySource ? [...imagerySource.attribution,
+                  ...(terrainEnabled ? TERRAIN_SOURCE.attribution : [])].map(credit => credit.label) : []),
+                  ...(surveyVisibility.pointCloud && survey.dataset ? [survey.dataset.attribution] : [])].join("  ·  ")} />}
+          </ButtonGroup>
 
           {showWeather && widgets.visible("weather") && activeDestination === "live" ? (
             <WeatherSettingsFloatingPanel
@@ -1226,39 +1239,20 @@ export function DigitalTwinMapWorkspace({
               }
               autoWeatherSource={liveWeatherSourceText(liveWeather)}
               autoWeatherStatus={liveWeatherStatusText(liveWeather)}
-              launcherSize={FLOATING_SCENE_ACTION_BUTTON_SIZE}
+              launcherSize={WEATHER_LAUNCHER_SIZE}
               theme={activeThemeMode}
               location={activeCatalogRegion?.name ?? "Selected region"}
               value={weatherSettings}
               onValueChange={handleWeatherSettingsChange}
               trigger={
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="icon"
-                  className={FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME}
-                  aria-label="Open weather settings"
-                  title="Weather settings"
-                >
+                <MapToolButton theme={activeThemeMode} side="left" className="surface-glass-overlay size-11"
+                  aria-label="Open weather settings">
                   <CloudSun aria-hidden="true" />
-                </Button>
+                </MapToolButton>
               }
             />
           ) : null}
-          {(!interactionEnabled || widgets.visible("extent")) && <div className="absolute right-4 top-16 z-10">
-            <Button
-              type="button"
-              variant="secondary"
-              size="icon"
-              className={FLOATING_SCENE_ACTION_BUTTON_CLASS_NAME}
-              aria-label={frameViewLabel}
-              title={frameViewLabel}
-              onClick={frameView}
-            >
-              <Maximize aria-hidden="true" />
-            </Button>
-          </div>}
-        </>
+        </TooltipProvider>
       ) : null}
 
     </div>
@@ -1304,12 +1298,7 @@ export function DigitalTwinMapWorkspace({
   ) : null;
   const sceneSurface = (
     <div className="relative flex h-full w-full min-h-0 overflow-hidden">
-      <div className="flex min-w-0 flex-1 flex-col">
-        {sceneWorld}
-        {imagerySource && basemap !== "none" ? (
-          <TwinImageryAttribution source={imagerySource} terrainEnabled={terrainEnabled} />
-        ) : null}
-      </div>
+      {sceneWorld}
       {sceneInspector}
     </div>
   );
@@ -1359,7 +1348,7 @@ export function DigitalTwinMapWorkspace({
               alertsPanelContainer={scenePanelContainer}
               mapToolbar={
                 showLiveSceneChrome ? (
-                  <div className="flex items-center gap-1">
+                  <div className="flex shrink-0 items-center @[24rem]/mapbar:gap-0.5 @[42rem]/mapbar:gap-1">
                     <TwinImageryControls
                       terrainEnabled={terrainEnabled}
                       terrainStatus={terrainStatus}
@@ -1393,17 +1382,20 @@ export function DigitalTwinMapWorkspace({
                         onSelect={inspectSceneObject}
                       />
                     ) : null}
+                    {interactionEnabled && <MapToolbarSeparator />}
                     {interactionEnabled && (
                       <TwinVisualizationControls mode={mode} theme={activeThemeMode}
                         onModeChange={next => { setVisualizationMode(next); setInspectionChoice(undefined); }}
                         raw={rawPoints} onRawChange={setRawPoints} scanVisible={Boolean(survey.dataset) && surveyVisibility.pointCloud} />
                     )}
+                    {interactionEnabled && <TwinWidgets theme={activeThemeMode} settings={widgets} />}
+                    <MapToolbarSeparator />
                     <SceneCameraControls
                       controller={sceneController}
+                      theme={activeThemeMode}
                       viewMode={viewMode}
                       onViewModeChange={changeViewMode}
                     />
-                    {interactionEnabled && <TwinWidgets theme={activeThemeMode} settings={widgets} />}
                   </div>
                 ) : undefined
               }

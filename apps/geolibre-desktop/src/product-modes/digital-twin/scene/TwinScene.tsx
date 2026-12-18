@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import "@babylonjs/core/Culling/ray";
 import { Engine } from "@babylonjs/core/Engines/engine";
 import { Scene } from "@babylonjs/core/scene";
 import { Camera } from "@babylonjs/core/Cameras/camera";
 import { createTerrain, type TerrainSurface } from "./terrain/terrain";
+import { createDisplayGroundEstimator } from "./terrain/display-ground";
 import { createSurveyTerrain } from "./terrain/survey-terrain";
 import { surveyGroundHeight, type SurveyGround } from "./terrain/survey-ground";
 import { createGroundOverlay } from "./ground-overlay";
@@ -47,6 +48,8 @@ export function TwinScene({
   const [publishedGround, setPublishedGround] = useState<{ key: string; grid: SurveyGround }>();
   const groundKey = JSON.stringify([regionId, pointCloudDataset?.datasetId, pointCloudDataset?.version]);
   const surveyGround = publishedGround?.key === groundKey ? publishedGround.grid : undefined;
+  const estimateGround = useMemo(createDisplayGroundEstimator, []);
+  const displayGround = useMemo(() => surveyGround ?? estimateGround(networkAssets), [surveyGround, networkAssets, estimateGround]);
   const callbacks = useRef({ onReady, onError, onRasterStatus, onRasterLegend, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus, onInitialSurveyFrame });
   callbacks.current = { onReady, onError, onRasterStatus, onRasterLegend, onImageryStatus, onPhysicsTestStatus, onTerrainStatus, onReferenceStatus, onPointCloudStatus, onInitialSurveyFrame };
   const referenceStyle = useRef({ settings: referenceSettings, satellite: basemap === "satellite", dark: theme === "dark", visualizationMode });
@@ -425,13 +428,13 @@ export function TwinScene({
     const runtime = runtimeRef.current;
     if (!runtime) return;
     const flat = () => basemap === "none" ? undefined : runtime.navigation.getFrame().origin.elevation;
-    const surface = surveyGround ? createSurveyTerrain(surveyGround, runtime.terrain, flat) : runtime.terrain ?? undefined;
+    const surface = displayGround ? createSurveyTerrain(displayGround, runtime.terrain, flat) : runtime.terrain ?? undefined;
     runtime.surface = surface;
-    // Never report the visual flat background as sampled ground.
+    // Keep estimated terrain and the flat background out of profile measurements.
     runtime.surveyGround = surveyGround;
     runtime.network.setSurfaceHeight(surface ?? (basemap === "none" ? undefined : { revision: 0, sample: flat }));
     runtime.navigation.setSurfaceHeight(terrainEnabled ? surface?.sample : undefined);
-  }, [terrainEnabled, surveyGround, basemap]);
+  }, [terrainEnabled, displayGround, surveyGround, basemap]);
 
   useEffect(() => {
     opacityRef.current = rasterOpacity;
@@ -469,7 +472,7 @@ export function TwinScene({
       runtime.raster?.dispose();
       runtime.raster = undefined;
     };
-  }, [raster, terrainEnabled, surveyGround, basemap]);
+  }, [raster, terrainEnabled, displayGround, basemap]);
 
   useEffect(() => {
     if (terrainRetryGeneration > 0) runtimeRef.current?.terrain?.retry();
@@ -506,7 +509,7 @@ export function TwinScene({
       runtime.imageryVisible = false;
       if (runtimeRef.current === runtime) runtime.grid.setImageryVisible(runtime.pointCloudVisible);
     };
-  }, [imagerySource, terrainEnabled, basemap, surveyGround]);
+  }, [imagerySource, terrainEnabled, basemap, displayGround]);
 
   useEffect(() => {
     const runtime = runtimeRef.current;
@@ -530,7 +533,7 @@ export function TwinScene({
     references.setActive(runtime.active);
     if (runtime.active) references.update();
     return () => { references.dispose(); if (runtime.references === references) runtime.references = null; };
-  }, [referenceSource, terrainEnabled, basemap, surveyGround]);
+  }, [referenceSource, terrainEnabled, basemap, displayGround]);
 
   useEffect(() => {
     runtimeRef.current?.references?.setStyle(referenceStyle.current);
@@ -597,10 +600,10 @@ export function TwinScene({
 
   useEffect(() => {
     const runtime = runtimeRef.current;
-    if (runtime) setSurveyDepth(runtime.scene, visualizationMode, basemap !== "none" && Boolean(surveyGround));
+    if (runtime) setSurveyDepth(runtime.scene, visualizationMode, basemap !== "none" && Boolean(displayGround));
     runtime?.imagery?.setSurveyContext(runtime.pointCloudVisible, visualizationMode, theme === "dark");
     runtime?.network.setShadowsVisible(basemap !== "none" && visualizationMode !== "engineering");
-  }, [visualizationMode, theme, imagerySource, terrainEnabled, basemap, surveyGround]);
+  }, [visualizationMode, theme, imagerySource, terrainEnabled, basemap, displayGround]);
 
   useEffect(() => {
     runtimeRef.current?.pointCloud?.setPresentation(visualizationMode, rawPoints);

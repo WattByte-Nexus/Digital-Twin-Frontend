@@ -12,7 +12,7 @@ import { Scene } from "@babylonjs/core/scene";
 import { createTwinCamera, TwinLocalFrame } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/camera";
 import { createGroundShadows } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/assets/ground-shadows";
 import { DEFAULT_WEATHER_SETTINGS } from "../packages/ui/src/components/weather/types";
-import { setSurveyDepth, SURVEY_RENDERING_GROUP } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/rendering-groups";
+import { NETWORK_RENDERING_GROUP, setSurveyDepth, SURVEY_RENDERING_GROUP } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/rendering-groups";
 import { createTwinSky } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/sky";
 import { createBuildingGeometry, createBuildingTile } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/reference/buildings";
 import { referenceTileFeatures, type ReferenceFeature } from "../apps/geolibre-desktop/src/product-modes/digital-twin/scene/reference/vector-data";
@@ -64,6 +64,17 @@ test("contact shadows follow surveyed lean and slopes, respond to sunlight and r
   } finally { scene.dispose(); engine.dispose(); }
 });
 
+test("engineering and risk keep poles and spans visible through the canopy", () => {
+  const engine = new NullEngine(), scene = new Scene(engine);
+  try {
+    for (const mode of ["engineering", "risk", "realistic"] as const) {
+      setSurveyDepth(scene, mode, true);
+      assert.ok(NETWORK_RENDERING_GROUP > SURVEY_RENDERING_GROUP);
+      assert.equal(scene.getAutoClearDepthStencilSetup(NETWORK_RENDERING_GROUP).autoClear, mode !== "realistic");
+    }
+  } finally { scene.dispose(); engine.dispose(); }
+});
+
 test("regional terrain cannot bury surveyed wires when the scan ground is unavailable", () => {
   const engine = new NullEngine(), scene = new Scene(engine);
   const clearsDepth = () => scene.getAutoClearDepthStencilSetup(SURVEY_RENDERING_GROUP).autoClear;
@@ -74,7 +85,7 @@ test("regional terrain cannot bury surveyed wires when the scan ground is unavai
     assert.equal(clearsDepth(), false);
     for (const mode of ["engineering", "risk"] as const) {
       setSurveyDepth(scene, mode, true);
-      assert.equal(clearsDepth(), true);
+      assert.equal(clearsDepth(), false);
     }
     setSurveyDepth(scene, "realistic", false);
     assert.equal(clearsDepth(), true);

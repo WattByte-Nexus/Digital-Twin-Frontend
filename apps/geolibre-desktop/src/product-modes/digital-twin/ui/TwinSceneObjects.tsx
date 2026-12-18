@@ -1,5 +1,5 @@
 import {
-  Button, Card, Command, CommandEmpty, CommandInput, CommandItem, CommandList, Input, Popover,
+  MapToolButton, Button, Card, Command, CommandEmpty, CommandInput, CommandItem, CommandList, Input, Popover,
   PopoverContent, PopoverTrigger, PropertyRow, ScrollArea, Tabs, TabsContent, TabsList, TabsTrigger, cn,
   surfaceThemeClassName, type SurfaceTheme,
 } from "@geolibre/ui";
@@ -59,8 +59,8 @@ export function TwinSceneKey({
     { layer: "trees", name: "Trees", shape: "size-2.5", color: "bg-[hsl(var(--dt-survey-tree))]" },
   ] as const;
   return (
-    <aside aria-label="Survey scene key" className="pointer-events-auto">
-      <Card surface="panel" className="flex-row flex-wrap items-center gap-x-2 gap-y-1 px-3 py-1.5 text-xs">
+    <aside aria-label="Survey scene key" className="pointer-events-auto max-w-full">
+      <Card surface="panel" className="flex-row flex-wrap items-center gap-x-3 gap-y-1 rounded-lg px-2.5 py-1.5 text-xs">
         <div className="grid gap-1.5">
           <div className="flex items-center gap-2 font-medium" role="status">
             {loading
@@ -80,9 +80,9 @@ export function TwinSceneKey({
           </ul>
         </div>
         {onFullExtent || onToggleIsolation ? (
-          <div className="flex items-center gap-1">
-            {onFullExtent ? <Button variant="ghost" size="sm" className="min-h-11" onClick={onFullExtent}>Full extent</Button> : null}
-            {onToggleIsolation ? <Button variant="secondary" size="sm" className="min-h-11" onClick={onToggleIsolation}>
+          <div className="flex items-center gap-1 border-separator @[27rem]/scene:border-s @[27rem]/scene:ps-2">
+            {onFullExtent ? <Button variant="ghost" size="sm" className="relative h-9 px-2 after:absolute after:inset-x-0 after:-inset-y-1" onClick={onFullExtent}>Full extent</Button> : null}
+            {onToggleIsolation ? <Button variant="secondary" size="sm" className="relative h-9 px-2 after:absolute after:inset-x-0 after:-inset-y-1" onClick={onToggleIsolation}>
               {isolated ? "Show map" : "Isolate"}
             </Button> : null}
           </div>
@@ -136,12 +136,9 @@ export function TwinSceneObjectPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size="sm" aria-label="Scene objects"
-          disabled={!assets.length && !survey && modifiedCount === 0}
-          className="min-h-11 min-w-11 motion-safe:active:scale-[0.97]">
-          <Box aria-hidden="true" className="size-4" />
-          <span className="hidden sm:inline">Objects</span>
-        </Button>
+        <MapToolButton theme={theme} aria-label="Scene objects" disabled={!assets.length && !survey && modifiedCount === 0}>
+          <Box aria-hidden="true" /><span className="hidden @[42rem]/mapbar:inline">Objects</span>
+        </MapToolButton>
       </PopoverTrigger>
       <PopoverContent align="start" aria-label="Scene objects"
         className={`${surfaceThemeClassName(theme)} surface-glass-overlay w-[min(320px,calc(100vw-24px))] min-w-(--radix-popover-trigger-width) overflow-hidden p-0 motion-reduce:animate-none`}>

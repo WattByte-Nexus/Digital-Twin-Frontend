@@ -1,6 +1,8 @@
 import type { Page } from "./test";
 
 export async function setImageryToken(page: Page, token: string) {
+  // Apply the test token after the workspace initializes its runtime settings.
+  await page.getByTestId("twin-scene").waitFor({ state: "visible" });
   await page.evaluate(value => {
     const runtime = { ...Reflect.get(window, "__GEOLIBRE_RUNTIME_ENV__"), VITE_MAPBOX_ACCESS_TOKEN: value, MAPBOX_ACCESS_TOKEN: value };
     Reflect.set(window, "__GEOLIBRE_RUNTIME_ENV__", runtime);

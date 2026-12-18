@@ -538,6 +538,8 @@ test("visualization and raw points preserve the selected span, camera and loaded
   const inspector = page.getByRole("complementary", { name: "Measured span", exact: true });
   const controls = inspector.getByRole("region", { name: "Gap inspection" });
   await expect(controls).toBeVisible();
+  // Selecting the span schedules a frame. Wait for the camera to leave the survey overview.
+  await expect.poll(async () => (await cameraState(page)).target?.elevation).toBeLessThan(elevation);
   const before = await cameraState(page);
   const profile = inspector.getByRole("region", { name: "Conductor elevation profile" });
   await profile.getByRole("slider").press("Home");
@@ -548,6 +550,8 @@ test("visualization and raw points preserve the selected span, camera and loaded
   const tileCount = requests.length;
   await switchTo("Engineering");
   await picker.click();
+  await expect(page.getByRole("menuitemradio")).toHaveText(["Realistic", "Engineering", "Risk"]);
+  await expect(page.getByRole("menuitemcheckbox", { name: "Raw LiDAR points" })).toHaveText("Raw LiDAR points");
   await page.getByRole("menuitemcheckbox", { name: "Raw LiDAR points" }).click();
   await expect(canvas).toHaveAttribute("data-point-style", "raw");
   await switchTo("Risk");

@@ -14,7 +14,7 @@ import type { Ray } from "@babylonjs/core/Culling/ray";
 import type { createTwinCamera } from "../camera";
 import type { DigitalTwinPowerLineAsset } from "../../../../lib/digital-twin-assets";
 import { assetSceneId, EMPTY_SCENE_OFFSETS, IMPORTED_POSITION, type TwinSceneOffset, type TwinSceneObjectId } from "../object-position";
-import { SURVEY_RENDERING_GROUP } from "../rendering-groups";
+import { NETWORK_RENDERING_GROUP, SURVEY_RENDERING_GROUP } from "../rendering-groups";
 import type { TerrainSurface } from "../terrain/terrain";
 import { EMPTY_NETWORK_ASSETS, hasMeasuredCrown, inventoryTreeModel, networkAssetGeometryKey, networkPoint, previewConductorPaths, treeEnvelope, type TwinNetworkAsset } from "./network-geometry";
 import { createTreeTrunk } from "./tree-trunk";
@@ -31,14 +31,14 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
   const template = createPoleShaft(scene);
   template.isVisible = false;
   template.isPickable = false;
-  template.renderingGroupId = SURVEY_RENDERING_GROUP;
+  template.renderingGroupId = NETWORK_RENDERING_GROUP;
   const material = new StandardMaterial("network-poles-material", scene);
   material.specularColor.setAll(0);
   template.material = material;
   const poleHeadTemplate = createPoleHead(scene);
   poleHeadTemplate.isVisible = false;
   poleHeadTemplate.isPickable = false;
-  poleHeadTemplate.renderingGroupId = SURVEY_RENDERING_GROUP;
+  poleHeadTemplate.renderingGroupId = NETWORK_RENDERING_GROUP;
   poleHeadTemplate.material = material;
   const treeTemplate = CreateSphere("network-tree-envelope-template", { diameter: 1, segments: 8 }, scene);
   treeTemplate.isVisible = false;
@@ -125,7 +125,7 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
       color: reviewColor, materialType: GreasedLineMeshMaterialType.MATERIAL_TYPE_SIMPLE, sizeAttenuation: true,
       width: 5 / scene.getEngine().getHardwareScalingLevel(),
     }, scene);
-    reviewStroke.renderingGroupId = SURVEY_RENDERING_GROUP;
+    reviewStroke.renderingGroupId = NETWORK_RENDERING_GROUP;
     reviewStroke.isPickable = false;
     reviewStroke.setEnabled(visibility.lines);
     if (reviewStroke.material) reviewStroke.material.zOffset = -2;
@@ -143,7 +143,7 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
       width: 7 / scene.getEngine().getHardwareScalingLevel(),
     }, scene);
     selectedStroke.isPickable = false;
-    selectedStroke.renderingGroupId = SURVEY_RENDERING_GROUP;
+    selectedStroke.renderingGroupId = NETWORK_RENDERING_GROUP;
     selectedStroke.setEnabled(visibility.lines);
   }
 
@@ -352,7 +352,7 @@ export function createNetworkLayer(scene: Scene, navigation: ReturnType<typeof c
         width: strokeWidth / scene.getEngine().getHardwareScalingLevel(),
       }, scene);
       visibleLines.isPickable = false;
-      visibleLines.renderingGroupId = SURVEY_RENDERING_GROUP;
+      visibleLines.renderingGroupId = NETWORK_RENDERING_GROUP;
       if (visibleLines.material) visibleLines.material.zOffset = -1;
       visibleLines.setEnabled(visibility.lines);
       highlightSpan();

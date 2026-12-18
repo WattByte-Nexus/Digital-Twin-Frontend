@@ -1,8 +1,9 @@
 import {
-  Button, Input, Popover, PopoverAnchor, PopoverContent, PopoverTitle, PopoverTrigger,
+  MapToolButton, Button, Input, Popover, PopoverAnchor, PopoverContent, PopoverTitle, PopoverTrigger,
   surfaceThemeClassName, toast, type SurfaceTheme,
 } from "@geolibre/ui";
 import { Bookmark, Camera, Crosshair, Footprints, Scan, Trash2 } from "lucide-react";
+import { createPortal } from "react-dom";
 import { useEffect, useState } from "react";
 import type { TwinCameraPose, TwinCoordinate, TwinViewport } from "../scene/types";
 import { exportScene } from "./export-scene";
@@ -81,11 +82,13 @@ export function TwinViews({ viewport, theme, storageKey, onMode, onFocus, attrib
   const action = "h-11 w-full justify-start motion-safe:active:scale-[0.97]";
   return (
     <Popover open={open} onOpenChange={changeOpen}>
-      {target && <PopoverAnchor className="absolute" style={{ left: target.x, top: target.y }} />}
+      {target && canvas.parentElement && createPortal(
+        <PopoverAnchor className="absolute" style={{ left: target.x, top: target.y }} />, canvas.parentElement
+      )}
       <PopoverTrigger asChild>
-        <Button variant="secondary" size="icon" className="surface-glass-overlay absolute top-30 left-4 z-10 size-11 motion-safe:active:scale-[0.97]" aria-label="Camera tools and saved views" title="Camera tools and saved views">
+        <MapToolButton theme={theme} side="right" className="size-11" aria-label="Camera tools and saved views">
           <Bookmark aria-hidden="true" />
-        </Button>
+        </MapToolButton>
       </PopoverTrigger>
       <PopoverContent side="right" align="start" sideOffset={8} collisionPadding={12}
         onCloseAutoFocus={event => { event.preventDefault(); canvas.focus({ preventScroll: true }); }}

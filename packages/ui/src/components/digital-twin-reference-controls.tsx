@@ -1,6 +1,6 @@
 import { Fragment } from "react";
 import { Layers3 } from "lucide-react";
-import { Button } from "./button";
+import { MapToolButton } from "./map-tool-button";
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "./dropdown-menu";
 import { DEFAULT_DIGITAL_TWIN_MAP_DISPLAY_SETTINGS, type DigitalTwinMapDisplaySettings } from "./digital-twin-map-toolbar";
 import { surfaceThemeClassName, type SurfaceTheme } from "../lib/surface-theme";
@@ -79,7 +79,9 @@ export function DigitalTwinReferenceControls({ value, onValueChange, theme, disa
 }) {
   return <DropdownMenu>
     <DropdownMenuTrigger asChild>
-      <Button variant="ghost" size="sm" disabled={disabled && !survey} className="min-h-11 shrink-0 motion-safe:active:scale-[0.97]" aria-label="Map layers"><Layers3 aria-hidden="true" className="size-4" />Layers</Button>
+      <MapToolButton theme={theme} disabled={disabled && !survey} aria-label="Map layers">
+        <Layers3 aria-hidden="true" /><span className="hidden @[42rem]/mapbar:inline">Layers</span>
+      </MapToolButton>
     </DropdownMenuTrigger>
     <DropdownMenuContent
       align="start"

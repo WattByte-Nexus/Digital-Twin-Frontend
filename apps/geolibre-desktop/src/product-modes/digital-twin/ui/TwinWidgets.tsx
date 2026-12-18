@@ -1,14 +1,15 @@
 import {
-  Button, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem,
+  MapToolButton, DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger, surfaceThemeClassName, type SurfaceTheme,
 } from "@geolibre/ui";
 import { PanelsTopLeft, RotateCcw } from "lucide-react";
 import { useState } from "react";
 
 const widgets = [
+  ["compass", "Compass"],
   ["zoom", "Zoom buttons"],
-  ["camera", "Camera tools"],
   ["extent", "Region reset"],
+  ["camera", "Camera tools"],
   ["key", "Survey legend and isolation"],
   ["weather", "Weather controls"],
   ["physics", "Conductor physics"],
@@ -45,10 +46,9 @@ export function TwinWidgets({ theme, settings }: { theme: SurfaceTheme; settings
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="ghost" size="sm" aria-label="Widgets" title="Show or hide map widgets"
-          className="min-h-11 min-w-11 shrink-0 motion-safe:active:scale-[0.97]">
-          <PanelsTopLeft aria-hidden="true" /><span className="hidden lg:inline">Widgets</span>
-        </Button>
+        <MapToolButton theme={theme} aria-label="Widgets">
+          <PanelsTopLeft aria-hidden="true" /><span className="hidden @[42rem]/mapbar:inline">Widgets</span>
+        </MapToolButton>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" collisionPadding={12}
         className={`${surfaceThemeClassName(theme)} surface-glass-overlay w-64 min-w-(--radix-dropdown-menu-trigger-width) overflow-y-auto motion-safe:data-[state=open]:duration-200 motion-safe:data-[state=closed]:duration-150 motion-reduce:animate-none`}>
