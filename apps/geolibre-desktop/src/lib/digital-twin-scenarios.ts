@@ -11,9 +11,9 @@ export type DigitalTwinForecast = components["schemas"]["ForecastDataset"];
 export interface DigitalTwinPage<T> { items: T[]; next_cursor: string | null }
 type Options = Pick<DigitalTwinRequestOptions, "fetchImpl" | "idempotencyKey"> & { signal?: AbortSignal };
 
-async function page<T>(apiUrl: string, path: string, cursor: string | null, options: Options): Promise<DigitalTwinPage<T>> {
+async function page<T>(apiUrl: string, path: string, cursor: string | null, options: Options, limit = 100): Promise<DigitalTwinPage<T>> {
   const url = new URL(resolveDigitalTwinApiUrl(apiUrl, path));
-  url.searchParams.set("limit", "100");
+  url.searchParams.set("limit", String(limit));
   if (cursor) url.searchParams.set("cursor", cursor);
   const result = await requestDigitalTwinJson<DigitalTwinPage<T>>(apiUrl, url.href, options);
   if (!Array.isArray(result.items) || !(result.next_cursor === null || typeof result.next_cursor === "string" && result.next_cursor !== cursor && result.next_cursor.length > 0)) {
@@ -30,8 +30,8 @@ export function fetchDigitalTwinScenario(apiUrl: string, scenarioId: string, opt
   return requestDigitalTwinJson<DigitalTwinScenario>(apiUrl, `/api/v1/scenarios/${encodeURIComponent(scenarioId)}`, options);
 }
 
-export function fetchDigitalTwinWeatherPage(apiUrl: string, regionId: string, cursor: string | null = null, options: Options = {}) {
-  return page<DigitalTwinWeatherDataset>(apiUrl, `/api/v1/regions/${encodeURIComponent(regionId)}/weather-datasets`, cursor, options);
+export function fetchDigitalTwinWeatherPage(apiUrl: string, regionId: string, cursor: string | null = null, options: Options = {}, limit = 100) {
+  return page<DigitalTwinWeatherDataset>(apiUrl, `/api/v1/regions/${encodeURIComponent(regionId)}/weather-datasets`, cursor, options, limit);
 }
 
 export function resolveDigitalTwinForecast(apiUrl: string, regionId: string, issueAtOrBefore: string, validAt: string, options: Options = {}) {

@@ -1,5 +1,4 @@
 import {
-  fetchDigitalTwinPages,
   requestDigitalTwinResponse,
   requestDigitalTwinJson,
   normalizeDigitalTwinApiUrl,
@@ -120,43 +119,6 @@ function fetchFor(options: { fetchImpl?: FetchLike }): FetchLike {
   if (!fetchImpl)
     throw new Error("This environment cannot connect to the Digital Twin API.");
   return fetchImpl;
-}
-
-function parseLatestDataset(value: unknown): WeatherDataset {
-  if (!isRecord(value) || !Array.isArray(value.items)) {
-    throw new Error(
-      "Digital Twin API returned an invalid weather dataset list."
-    );
-  }
-  const dataset = value.items.find(
-    (item) => isRecord(item) && item.ready === true
-  );
-  if (!dataset)
-    throw new Error(
-      "The Digital Twin Engine has no ready live weather dataset."
-    );
-  const datasetId = nonEmptyString(dataset.dataset_id);
-  const observedAt = nonEmptyString(dataset.version);
-  if (!datasetId || !observedAt || Number.isNaN(Date.parse(observedAt))) {
-    throw new Error(
-      "The Digital Twin Engine returned an invalid live weather dataset."
-    );
-  }
-  const rawBounds = isRecord(dataset.bounds) ? dataset.bounds : undefined;
-  const west = finiteNumber(rawBounds?.west);
-  const south = finiteNumber(rawBounds?.south);
-  const east = finiteNumber(rawBounds?.east);
-  const north = finiteNumber(rawBounds?.north);
-  const bounds =
-    west !== null &&
-    south !== null &&
-    east !== null &&
-    north !== null &&
-    west < east &&
-    south < north
-      ? { west, south, east, north }
-      : undefined;
-  return { bounds, datasetId, observedAt };
 }
 
 function parseLayers(value: unknown): WeatherLayer[] {
@@ -296,7 +258,8 @@ function samplePoints(
   preferred: DigitalTwinWeatherPoint,
   bounds?: WeatherBounds
 ): DigitalTwinWeatherPoint[] {
-  if (!bounds) return [preferred];
+  if (!bounds || ![bounds.west, bounds.east, bounds.south, bounds.north].every(Number.isFinite) ||
+    bounds.west >= bounds.east || bounds.south >= bounds.north) return [preferred];
   const center = {
     longitude: (bounds.west + bounds.east) / 2,
     latitude: (bounds.south + bounds.north) / 2,
@@ -332,12 +295,13 @@ async function sampleAvailableLayer(
 }
 
 /**
- * Sample the latest ready Engine weather dataset at a map location.
+ * Sample the same Engine weather dataset used for monitoring at a map location.
  * Engine map layers are the public, versioned source of the live readings.
  */
 export async function fetchDigitalTwinLiveWeather(
   value: string,
   regionId: string,
+  dataset: WeatherDataset,
   point: DigitalTwinWeatherPoint,
   options: { fetchImpl?: FetchLike; signal?: AbortSignal } = {}
 ): Promise<DigitalTwinLiveWeather> {
@@ -355,9 +319,6 @@ export async function fetchDigitalTwinLiveWeather(
     throw new Error("A valid map location is required.");
   }
   const fetchImpl = fetchFor(options);
-  const datasets = await fetchDigitalTwinPages<unknown>(apiUrl,
-    `/api/v1/regions/${encodeURIComponent(normalizedRegionId)}/weather-datasets`, options);
-  const dataset = parseLatestDataset({ items: datasets });
   const datasetPath =
     `/api/v1/regions/${encodeURIComponent(normalizedRegionId)}` +
     `/weather-datasets/${encodeURIComponent(dataset.datasetId)}`;
@@ -389,7 +350,7 @@ export async function fetchDigitalTwinLiveWeather(
       ),
     }))
   );
-  if (options.signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  options.signal?.throwIfAborted();
   const griddedReadings = sampledLayers.flatMap((result) => {
     if (result.status !== "fulfilled") return [];
     const stationObservation = nearestObservationWithBand(

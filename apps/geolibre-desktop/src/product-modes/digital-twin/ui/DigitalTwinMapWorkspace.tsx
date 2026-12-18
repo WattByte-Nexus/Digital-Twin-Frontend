@@ -60,8 +60,8 @@ import { createPortal } from "react-dom";
 import { defaultDigitalTwinApiUrl, signOutDigitalTwin } from "../../../lib/digital-twin-api";
 import {
   checkDigitalTwinEngineHealth,
-  digitalTwinWeatherFreshness,
-  fetchDigitalTwinWeatherDatasets,
+  fetchLatestDigitalTwinWeather,
+  type DigitalTwinWeatherDataset,
   type DigitalTwinEngineHealth,
   type DigitalTwinWeatherFreshness,
 } from "../../../lib/digital-twin-status";
@@ -117,7 +117,7 @@ export type WorkspaceTheme = "light" | "dark";
 type WeatherDataLoadState =
   | { status: "disabled" }
   | { status: "loading" }
-  | { status: "ready"; freshness: DigitalTwinWeatherFreshness }
+  | { status: "ready"; regionId: string; dataset: DigitalTwinWeatherDataset | null; freshness: DigitalTwinWeatherFreshness }
   | { status: "error"; error: Error };
 
 type EngineHealthLoadState = "checking" | DigitalTwinEngineHealth;
@@ -735,57 +735,62 @@ export function DigitalTwinMapWorkspace({
     }
     if (!showWeather || !sceneController || !activeRegionId) return;
 
-    const controller = new AbortController();
-    let disposed = false;
-    const refresh = () => {
-      const center = sceneController.getCenter();
-      setLiveWeather((current) => (current.status === "ready" ? current : { status: "loading" }));
-      void fetchDigitalTwinLiveWeather(
-        digitalTwinApiUrl,
-        activeRegionId,
-        {
-          longitude: center.longitude,
-          latitude: center.latitude,
-        },
-        { signal: controller.signal },
-      ).then(
-        (weather) => {
-          if (disposed) return;
-          const current = weatherSettingsRef.current;
-          if (current.mode !== "auto") return;
-          handleWeatherSettingsChange(applyLiveWeather(current, weather));
-          setLiveWeather({
-            status: "ready",
-            condition: weather.condition,
-            nearestStation: weather.nearestStation,
-            observedAt: weather.observedAt,
-            readings: weather.readings,
-            unavailableReadingLabels: weather.unavailableReadingLabels,
-          });
-        },
-        (cause: unknown) => {
-          if (disposed || (cause instanceof Error && cause.name === "AbortError")) return;
-          setLiveWeather({
-            status: "error",
-            error: cause instanceof Error ? cause : new Error("Live weather request failed."),
-          });
-        },
-      );
-    };
+    if (weatherData.status === "error") {
+      setLiveWeather({ status: "error", error: weatherData.error });
+      return;
+    }
+    if (weatherData.status !== "ready" || weatherData.regionId !== activeRegionId) {
+      setLiveWeather({ status: "loading" });
+      return;
+    }
+    if (!weatherData.dataset) {
+      setLiveWeather({ status: "error", error: new Error("No usable weather observations.") });
+      return;
+    }
 
-    refresh();
-    const interval = window.setInterval(refresh, 60_000);
-    return () => {
-      disposed = true;
-      controller.abort();
-      window.clearInterval(interval);
-    };
+    const controller = new AbortController();
+    const center = sceneController.getCenter();
+    setLiveWeather((current) => (current.status === "ready" ? current : { status: "loading" }));
+    void fetchDigitalTwinLiveWeather(
+      digitalTwinApiUrl,
+      activeRegionId,
+      weatherData.dataset,
+      {
+        longitude: center.longitude,
+        latitude: center.latitude,
+      },
+      { signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]) },
+    ).then(
+      (weather) => {
+        if (controller.signal.aborted) return;
+        const current = weatherSettingsRef.current;
+        if (current.mode !== "auto") return;
+        handleWeatherSettingsChange(applyLiveWeather(current, weather));
+        setLiveWeather({
+          status: "ready",
+          condition: weather.condition,
+          nearestStation: weather.nearestStation,
+          observedAt: weather.observedAt,
+          readings: weather.readings,
+          unavailableReadingLabels: weather.unavailableReadingLabels,
+        });
+      },
+      (cause: unknown) => {
+        if (controller.signal.aborted) return;
+        setLiveWeather({
+          status: "error",
+          error: cause instanceof Error ? cause : new Error("Live weather request failed."),
+        });
+      },
+    );
+    return () => controller.abort();
   }, [
     activeRegionId,
     digitalTwinApiUrl,
     handleWeatherSettingsChange,
     sceneController,
     showWeather,
+    weatherData,
     weatherSettings.mode,
   ]);
 
@@ -804,15 +809,12 @@ export function DigitalTwinMapWorkspace({
     const controller = new AbortController();
     setWeatherData({ status: "loading" });
     const refresh = () => {
-      void fetchDigitalTwinWeatherDatasets(digitalTwinApiUrl, activeRegionId, {
-        signal: controller.signal,
+      void fetchLatestDigitalTwinWeather(digitalTwinApiUrl, activeRegionId, {
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]),
       }).then(
-        (datasets) => {
+        (result) => {
           if (!controller.signal.aborted) {
-            setWeatherData({
-              status: "ready",
-              freshness: digitalTwinWeatherFreshness(datasets),
-            });
+            setWeatherData({ status: "ready", regionId: activeRegionId, ...result });
           }
         },
         (cause: unknown) => {
